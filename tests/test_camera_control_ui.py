@@ -20,6 +20,7 @@ from camera_control import ControlStatus, StoredCine
 from camera_identity import CameraIdentity
 from camera_monitor import PRESET_CURVES, auto_curve
 from camera_control_ui import CameraControlPanel
+from event_camera import CameraConnectionError
 from event_camera_discovery import DiscoveredCamera
 
 
@@ -49,6 +50,8 @@ class FakeSession:
         self.camera.calls.append(('preview', None))
         if self.camera.preview_gate:
             self.camera.preview_gate.wait(2)
+        if isinstance(self.camera.preview_error, Exception):
+            raise self.camera.preview_error
         if self.camera.preview_error:
             raise RuntimeError('Monitor unavailable')
         return np.full((60, 80), len(self.camera.calls) % 256, dtype=np.uint8)
@@ -115,6 +118,7 @@ class CameraControlPanelTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {'PCA_USER_DATA_DIR':profile}))
         self.discovery = self.enterContext(patch('event_camera_picker.discover_cameras',
                                             return_value=[DiscoveredCamera('192.0.2.33', '123')]))
+        self.remembered = self.enterContext(patch('event_camera_picker.find_remembered_camera', return_value=None))
         self.enterContext(patch('camera_control_ui_worker.CameraControl',
                           side_effect=lambda *a, **kw: FakeSession(self, *a, **kw)))
         self.panel = CameraControlPanel()
@@ -788,7 +792,7 @@ class CameraControlPanelTests(unittest.TestCase):
         self.wait(lambda:p.view.image is not None and len([1 for c,v in self.calls if c=='connect'])==2)
         self.assertIn(('close', None),self.calls)
 
-    def test_waits_for_new_camera_after_an_empty_search_without_using_saved_host(self):
+    def test_waits_for_new_camera_after_an_empty_search_when_saved_host_unverified(self):
         p = self.panel
         p.settings.setValue('last/host', '192.0.2.99')
         p.settings.setValue('last/serial', '999')
@@ -812,6 +816,28 @@ class CameraControlPanelTests(unittest.TestCase):
         self.assertIsNone(p.session)
         self.assertEqual(len([c for c,_ in self.calls if c == 'connect']), 1)
         self.assertFalse(self.writes())
+
+    def test_replug_after_manual_connection_recovers_from_lost_preview_without_writes(self):
+        p = self.panel
+        self.discovery.side_effect = [OSError('No active Ethernet adapter'), [], []]
+        p.discovery_retry.setInterval(120)
+        p.set_active(True)
+        self.wait(p.discovery_retry.isActive)
+        self.assertIn('Searching automatically', p.notice.text())
+        p.cameras.setCurrentIndex(p.cameras.count()-1)
+        p.address.setText('192.0.2.33')
+        p.connect_button.click()
+        self.wait(lambda: p.view.image is not None)
+        self.preview_error = CameraConnectionError('Link lost')
+        self.wait(lambda: p.session is None and p.discovery_retry.isActive())
+        self.assertIsNone(p.view.image)
+        self.assertFalse(p.trigger_button.isEnabled())
+        self.preview_error = False
+        self.remembered.side_effect = [None, DiscoveredCamera('192.0.2.33', '123', protocol='23')]
+        self.wait(lambda: p.view.image is not None)
+        self.assertEqual([args for method,args in self.calls if method == 'connect'],
+                         [('192.0.2.33', ''), ('192.0.2.33', '123')])
+        self.assertFalse(any(method in ('arm', 'trigger', 'apply', 'csr') for method, _ in self.calls))
 
     def test_manual_selection_survives_an_in_flight_retry(self):
         p = self.panel

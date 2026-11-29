@@ -171,6 +171,77 @@ class CameraControlTests(unittest.TestCase):
         self.assertFalse(self.session.status().can_apply)
         self.assertEqual(self.veo.writes, ['rec', 'trig'])
 
+    def select_kt1610(self):
+        self.veo.fields.update({
+            'info.pver': '23', 'info.model': '"Phantom KT-1610"',
+            'info.features': '"attach bin2 bref"', 'auto.bref_progress': '0',
+            'defc.res': '1280 x 832', 'defc.bin': '1', 'defc.rate': '1000',
+            'defc.exp': '100000', 'info.minfrate': '100', 'info.maxrate': '916660',
+        })
+
+    def test_kt1610_control_and_binned_readback(self):
+        self.select_kt1610()
+        status = self.session.status()
+        self.assertTrue(status.supports_acquisition and status.can_apply and status.can_arm)
+        self.assertIn(cc.RateOption(100, 1280, 832, 1), status.rate_options())
+        self.assertIn(cc.RateOption(100, 640, 384, 2), status.rate_options())
+        self.assertEqual(status.max_rate_for((640, 384, 2)), 67480)
+        self.assertEqual(status.max_rate_for((1280, 832, 1)), 15640)
+        with self.assertRaisesRegex(ValueError, 'up to'):
+            self.session.apply(fps=67481, mode=(640, 384, 2))
+        self.assertEqual(self.veo.writes, [])
+        status = self.session.apply(fps=50000, exposure_us=10.123, mode=(640, 384, 2))
+        self.assertEqual((status.fps, status.exposure_us, status.width, status.height, status.binning),
+                         (50000, 10.120, 640, 384, 2))
+        self.assertEqual(status.post_frames, 205)
+        self.assertTrue(self.session.arm().can_trigger)
+        self.assertFalse(self.session.trigger(1).can_trigger)
+        self.veo.state = ['RDY DEF PRE', 'TRG DEF ACT']
+        self.assertFalse(self.session.status().can_apply)
+        self.assertEqual(self.veo.writes, ['set defc {bin:2, res:640x384, rate:50000, exp:10123}',
+                                           'set defc {ptframes:205}', 'rec', 'trig'])
+
+    def test_kt1610_presets_require_reported_options_and_respect_unit_limit(self):
+        self.select_kt1610()
+        self.veo.fields['info.features'] = '"attach"'
+        del self.veo.fields['info.maxrate']
+        status = self.session.status()
+        self.assertEqual({r.binning for r in status.rate_options()}, {1})
+        self.assertEqual(status.max_rate_for((512, 32, 1)), 578940)
+        self.session.close()
+        self.veo.fields.update({'info.features': '"attach bin2"', 'info.maxrate': '916660'})
+        self.assertEqual(self.session.status().max_rate_for((256, 64, 2)), 916660)
+        self.session.close()
+        self.veo.fields['info.maxrate'] = '225000'
+        self.assertTrue(all(r.fps <= 225000 for r in self.session.status().rate_options()))
+        self.session.close()
+        self.veo.fields.update({'info.maxrate': '916660', 'info.model': '"Phantom KT1610-E225"'})
+        status = self.session.status()
+        self.assertTrue(status.supports_acquisition)
+        self.assertEqual(status.max_rate_for((512, 32, 1)), 225000)
+        self.session.close()
+        self.veo.fields['info.model'] = '"Phantom KT1210"'
+        status = self.session.status()
+        self.assertFalse(status.supports_acquisition)
+        self.assertEqual(status.published_rates, ())
+        self.assertEqual(self.veo.writes, [])
+
+    def test_kt1610_black_reference_and_trigger_follow_firmware_state(self):
+        self.select_kt1610()
+        self.veo.state = ['RDY DEF PRE', 'WTR DEF ABL ACT']
+        status = self.session.status()
+        self.assertTrue(status.can_csr and status.can_trigger)
+        self.assertEqual(self.veo.writes, [])
+        self.assertEqual(self.session.csr().csr_remaining, 8)
+        with self.assertRaises(ValueError):
+            self.session.trigger(1)
+        with self.assertRaises(ValueError):
+            self.session.csr()
+        self.veo.fields['auto.bref_progress'] = '0'
+        self.assertTrue(self.session.status().can_trigger)
+        self.session.trigger(1)
+        self.assertEqual(self.veo.writes, ['bref', 'trig'])
+
     def test_monitor_can_request_shadow_bits_or_the_fast_eight_bit_format(self):
         dark = np.arange(21, dtype='<u2').reshape(3, 7) * 16
         self.veo.frame = dark

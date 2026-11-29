@@ -26,9 +26,10 @@ keys, or private build credentials are included in this repository.
   On a dedicated Mac adapter, **Ethernet setup → Set up camera network…** saves the
   standard Phantom networks once. Camera Control keeps searching while open and opens
   the live view when one compatible camera answers. Live preview has been verified on
-  the KT-1610 over 10 Gb Ethernet. Its capture settings are read-only in this release.
-- **Camera Control (1.15.1 beta).** The standalone Phantom C980 and VEO 1310S support live
-  preview and state-dependent capture controls. The C980 rate menu includes its standard
+  the KT-1610 over 10 Gb Ethernet. If a previously connected camera misses discovery,
+  PCA checks its saved address on the wired adapter and verifies its serial number.
+- **Camera Control (1.15.7 beta).** The Phantom KT-1610, standalone C980 and VEO 1310S
+  support live preview and state-dependent capture controls. The C980 rate menu includes its standard
   sensor windows. Exposure changes were verified on an armed C980 and restored after testing.
   The connected camera heading shows model, sensor type, installed RAM and serial number
   when reported. Ethernet shows the active link speed and the adapter's supported speed.

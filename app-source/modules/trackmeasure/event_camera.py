@@ -24,6 +24,10 @@ class CameraReadError(RuntimeError):
     """The requested completed recording cannot be read."""
 
 
+class CameraConnectionError(CameraReadError):
+    """The Ethernet session disconnected or stopped responding."""
+
+
 class CameraRecordingChangedError(CameraReadError):
     """The selected source is no longer the same stored recording."""
 
@@ -62,7 +66,7 @@ class _Channel:
         try:
             self.control = connect((self.host, 7115), timeout=2.5)
         except OSError as exc:
-            raise CameraReadError('Could not reach the camera. Check its IP address and the wired adapter settings.') from exc
+            raise CameraConnectionError('Could not reach the camera. Check its IP address and the wired adapter settings.') from exc
 
     def close(self):
         if self.data is not None:
@@ -75,14 +79,14 @@ class _Channel:
             _check(self.cancelled)
             remaining = deadline-monotonic()
             if remaining <= 0:
-                raise CameraReadError('Timed out reading from the camera. Check the Ethernet connection.')
+                raise CameraConnectionError('Timed out reading from the camera. Check the Ethernet connection.')
             sock.settimeout(min(.2, remaining))
             try:
                 count = sock.recv_into(target)
             except socket.timeout:
                 continue
             if not count:
-                raise CameraReadError('The camera closed the connection before the complete response arrived.')
+                raise CameraConnectionError('The camera closed the connection before the complete response arrived.')
             return count
 
     def request(self, command):

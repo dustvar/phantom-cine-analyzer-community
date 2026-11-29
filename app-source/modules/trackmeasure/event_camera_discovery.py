@@ -1,5 +1,5 @@
 """Find Phantom cameras using their wired discovery broadcast."""
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
 from dataclasses import dataclass
 import errno
 from ipaddress import IPv4Address, IPv4Interface, IPv4Network
@@ -10,7 +10,7 @@ import sys
 from time import monotonic
 
 from PySide6.QtNetwork import QNetworkInterface
-from event_camera import READABLE_PROTOCOLS
+from event_camera import CameraReadError, READABLE_PROTOCOLS, _Channel
 
 
 _PORT = 7380
@@ -166,6 +166,48 @@ def _search(addresses, cancelled, timeout=1.6):
 def discover_cameras(cancelled=lambda: False):
     """Discover directly reachable cameras on active wired IPv4 interfaces."""
     return _search(_wired_addresses(), cancelled)
+
+
+def find_remembered_camera(host, serial, cancelled):
+    """Confirm a saved camera on its current wired route when broadcast is silent."""
+    if not serial.isdecimal() or cancelled():
+        return None
+    try:
+        peer = IPv4Address(host)
+        if peer.is_multicast or peer.is_unspecified or peer.is_loopback:
+            return None
+        links = {address.ip: index for index, address in _wired_addresses()
+                 if peer in address.network and peer not in
+                 (address.ip, address.network.network_address, address.network.broadcast_address)}
+        if not links:
+            return None
+        # UDP connect selects a route without sending a packet. Only probe if the
+        # route a later CameraControl session would use actually goes over Ethernet.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+            route.connect((host, 7115))
+            source = IPv4Address(route.getsockname()[0])
+        if source not in links:
+            return None
+
+        def connect(endpoint, timeout):
+            with ExitStack() as stack:
+                sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+                if sys.platform == 'darwin':
+                    sock.setsockopt(socket.IPPROTO_IP, getattr(socket, 'IP_BOUND_IF', 25), links[source])
+                sock.bind((str(source), 0))
+                sock.settimeout(min(timeout, .6))
+                sock.connect(endpoint)
+                stack.pop_all()
+                return sock
+
+        with closing(_Channel(host, cancelled, connect=connect)) as channel:
+            if channel.get('info.serial') == serial:
+                protocol = channel.get('info.pver')
+                if protocol in READABLE_PROTOCOLS:
+                    return DiscoveredCamera(host, serial, protocol=protocol)
+    except (OSError, ValueError, CameraReadError):
+        pass
+    return None
 
 
 def empty_discovery_hint():

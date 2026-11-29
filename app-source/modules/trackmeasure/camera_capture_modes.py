@@ -1,7 +1,8 @@
-"""Capture presets from the manufacturer’s VEO 1310 and standalone C980 tables.
+"""Capture presets from Phantom’s published camera frame-rate tables.
 
 https://www.phantomhighspeed.com/-/media/project/ameteksxa/visionresearch/documents/datasheets/web/ds_web-veo-1310.pdf
 https://www.phantomhighspeed.com/products/cameras/c-series/phantom-c980
+https://www.phantomhighspeed.com/products/cameras/ktseries/kt1610
 The charts list representative sensor windows. Binning is model-specific.
 The camera remains authoritative about the settings that it actually accepts.
 """
@@ -35,6 +36,17 @@ _VEO_1310 = (
 
 _VEO_1310_MODEL = re.compile(r'(?:Phantom\s+)?VEO[\s-]*1310[LS]?(?:[ -]*E225)?', re.IGNORECASE)
 
+# KT sensor windows have different geometry in standard and 2 × 2 readout.
+# Rates above 578,940 fps require the camera's FAST option.
+_KT_1610 = (
+    (1280, 832, 15640, None), (1280, 512, 25400, None),
+    (1280, 320, 40590, None), (1280, 64, 200000, None),
+    (768, 32, 578940, None), (512, 32, 916660, None),
+    (640, 384, None, 67480), (640, 256, None, 100910),
+    (640, 128, None, 200000), (640, 64, None, 392850),
+    (384, 64, None, 578940), (256, 64, None, 916660),
+)
+
 
 # Standard C980 windows confirmed in the 4K camera's resolution chart. Some
 # combined C540/C980 charts also list 1280 × 24, below the C980's 1920 px minimum.
@@ -50,18 +62,30 @@ def is_c980(model):
     return re.fullmatch(r'(?:Phantom\s+)?C980', model.strip(), flags=re.I) is not None
 
 
+def is_kt1610(model):
+    return re.fullmatch(r'(?:Phantom\s+)?KT[ -]?1610(?:[ -]?E225)?', model.strip(), flags=re.I) is not None
+
+
 def published_modes(model, has_binning, max_fps):
     """Return only known geometry/rate pairs for the identified camera family."""
     ceiling = max_fps or float('inf')
     if is_c980(model):
         return tuple(RateOption(min(ceiling, fps), w, h, 1) for w, h, fps in _C980)
-    if not _VEO_1310_MODEL.fullmatch(model.strip()):
+    if is_kt1610(model):
+        table = _KT_1610
+        # Firmware reports the installed unit’s maximum. Without it, use the
+        # published standard rate rather than assuming the FAST upgrade.
+        ceiling = max_fps or 578940
+    elif _VEO_1310_MODEL.fullmatch(model.strip()):
+        table = _VEO_1310
+    else:
         return ()
     if 'E225' in model.upper():
         ceiling = min(ceiling, 225000)
     result = []
-    for width, height, standard, binned in _VEO_1310:
-        result.append(RateOption(min(ceiling, standard), width, height, 1))
+    for width, height, standard, binned in table:
+        if standard is not None:
+            result.append(RateOption(min(ceiling, standard), width, height, 1))
         if has_binning and binned is not None:
             result.append(RateOption(min(ceiling, binned), width, height, 2))
     return tuple(result)

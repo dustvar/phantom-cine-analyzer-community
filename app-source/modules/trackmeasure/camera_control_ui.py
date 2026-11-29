@@ -492,7 +492,9 @@ class CameraControlPanel(QWidget):
             return
         self.discovery_retry.stop()
         self.needs_discovery = False
-        self.discovery = _Discover(self)
+        remembered = (self.settings.value('last/host', '', type=str),
+                      self.settings.value('last/serial', '', type=str))
+        self.discovery = _Discover(self, remembered=remembered if all(remembered) else None)
         self.discovery.background = background
         if not background:
             self._set_notice('Looking for Phantom cameras on Ethernet…')
@@ -704,10 +706,15 @@ class CameraControlPanel(QWidget):
                 self._set_notice(error)
             return
         if result is None:
-            retry = self.active and not self._manual_selected() and (
-                self.snapshot is not None or self.cameras.currentData(Qt.UserRole + 1) is not None)
+            had_connection = self.snapshot is not None
+            retry = had_connection or self.cameras.currentData(Qt.UserRole + 1) is not None
+            if had_connection and self._manual_selected():
+                # This typed address was verified on connect. Give discovery a
+                # chance to find it again when the adapter comes back.
+                self.cameras.setCurrentIndex(-1)
             self._stop()
-            self._set_notice(error or 'Camera disconnected.')
+            message = error or 'Camera disconnected.'
+            self._set_notice(f'{message} Searching automatically.' if retry else message)
             if retry:
                 self.discovery_retry.start()
             return

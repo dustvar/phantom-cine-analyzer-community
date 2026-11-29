@@ -8,7 +8,8 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, Q
 
 from app_runtime import user_data_dir
 from event_camera import list_recordings, validate_address
-from event_camera_discovery import camera_groups, discover_cameras, empty_discovery_hint
+from event_camera_discovery import (camera_groups, discover_cameras, empty_discovery_hint,
+                                    find_remembered_camera)
 
 
 @dataclass(frozen=True)
@@ -32,16 +33,30 @@ class _Camera:
 
 
 class _Discover(QThread):
+    def __init__(self, parent, remembered=None):
+        super().__init__(parent)
+        self.remembered = remembered
+
     def run(self):
         self.cameras, self.error = [], ''
         try:
             self.cameras = discover_cameras(cancelled=self.isInterruptionRequested)
-            if not self.cameras and not self.isInterruptionRequested():
-                self.error = empty_discovery_hint()
         except CancelledError:
-            pass
+            return
         except (ValueError, OSError, RuntimeError) as exc:
             self.error = str(exc)
+        if self.cameras or self.isInterruptionRequested():
+            return
+        if self.remembered:
+            try:
+                peer = find_remembered_camera(*self.remembered, self.isInterruptionRequested)
+            except CancelledError:
+                return
+            if peer:
+                self.cameras = [peer]
+                self.error = ''
+                return
+        self.error = self.error or empty_discovery_hint()
 
 
 class _FindRecordings(QThread):

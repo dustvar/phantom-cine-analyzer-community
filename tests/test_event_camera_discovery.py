@@ -120,6 +120,34 @@ class DiscoveryTests(unittest.TestCase):
                 discovery._search([], lambda: False)
             factory.assert_not_called()
 
+    def test_saved_address_requires_a_wired_route_and_matching_camera_identity(self):
+        net = IPv4Interface('172.16.6.7/16')
+        host, serial = '172.16.2.55', '123'
+        route = MagicMock()
+        route.__enter__.return_value = route
+        def identify(address, cancelled, connect):
+            self.assertEqual(address, host)
+            return channel
+        with patch.object(discovery, '_wired_addresses', return_value=[(7, net)]), \
+                patch.object(discovery.socket, 'socket', return_value=route) as factory, \
+                patch.object(discovery, '_Channel', side_effect=identify) as opened:
+            channel = MagicMock()
+            for invalid in ('garbage', str(net.ip), '172.16.255.255', '100.100.2.55', '127.0.0.1'):
+                self.assertIsNone(discovery.find_remembered_camera(invalid, serial, lambda: False))
+            factory.assert_not_called()
+            route.getsockname.return_value = ('192.168.1.3', 51000)
+            self.assertIsNone(discovery.find_remembered_camera(host, serial, lambda: False))
+            opened.assert_not_called()
+            route.getsockname.return_value = (str(net.ip), 51000)
+            channel.get.return_value = '456'
+            self.assertIsNone(discovery.find_remembered_camera(host, serial, lambda: False))
+            channel.get.assert_called_once_with('info.serial')
+            channel.close.assert_called_once()
+            channel.get.side_effect = [serial, '23']
+            self.assertEqual(discovery.find_remembered_camera(host, serial, lambda: False),
+                             discovery.DiscoveredCamera(host, serial, protocol='23'))
+            self.assertEqual(channel.close.call_count, 2)
+
     def test_one_unavailable_alias_does_not_hide_another_camera(self):
         addresses = [(5, IPv4Interface('10.3.4.2/24')), (6, IPv4Interface('10.3.5.2/24'))]
         sock = MagicMock()

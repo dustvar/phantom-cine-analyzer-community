@@ -7,6 +7,7 @@ from PySide6.QtCore import QThread, Signal
 
 from camera_control import CameraControl
 from camera_monitor import needs_shadow_precision
+from event_camera import CameraConnectionError
 
 
 class CameraWorker(QThread):
@@ -78,6 +79,9 @@ class CameraWorker(QThread):
                     if self.isInterruptionRequested():
                         return
                     message = str(exc) or 'The camera could not complete this action.'
+                    if command == 'preview' and isinstance(exc, (CameraConnectionError, OSError)):
+                        self.reply.emit('connection_lost', None, message)
+                        return
                     if command in ('apply', 'arm', 'trigger', 'csr'):
                         # A command may have reached the camera before a lost reply.
                         # Never resend it. Get current state before re-enabling controls.

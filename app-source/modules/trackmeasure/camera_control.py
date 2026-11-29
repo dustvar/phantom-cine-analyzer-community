@@ -9,14 +9,14 @@ from time import monotonic
 
 import numpy as np
 
-from camera_capture_modes import RateOption, is_c980, published_modes, rate_options
+from camera_capture_modes import RateOption, is_c980, is_kt1610, published_modes, rate_options
 from camera_identity import CameraIdentity, read_camera_identity
 from event_camera import (READABLE_PROTOCOLS, CameraReadError, CameraCommandError, _Channel,
                           _stored, _tokens, _trigger, validate_address)
 
 
 def _supports_acquisition(protocol, model):
-    return protocol == '16' or (protocol == '23' and is_c980(model))
+    return protocol == '16' or (protocol == '23' and (is_c980(model) or is_kt1610(model)))
 
 
 @dataclass(frozen=True)
