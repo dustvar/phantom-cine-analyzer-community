@@ -582,3 +582,7 @@ Camera Control 1.14.21
 - Adjust Color coverage to reach a smaller or larger area. Strength changes
   saturation. The Black and White shortcuts preserve neutral shading.
 - Save color references with the job and export the selected frames as a colorized MP4.
+
+1.15.9 Beta — Color coverage during motion
+- The outline around a color reference helps keep coverage steady when part of
+  a moving object’s edge becomes hard to distinguish from its surroundings.

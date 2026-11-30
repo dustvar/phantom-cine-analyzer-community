@@ -4,7 +4,7 @@ from concurrent.futures import CancelledError
 import cv2
 import numpy as np
 
-from colorize_engine import ColorHint, Colorizer
+from colorize_engine import ColorHint, Colorizer, _broader_support
 
 
 class ColorizerTests(unittest.TestCase):
@@ -188,6 +188,42 @@ class ColorizerTests(unittest.TestCase):
         np.testing.assert_array_equal(engine.render(0, hints), engine.render(0, hints, coverage=.5))
         with self.assertRaises(ValueError):
             engine.render(0, hints, coverage=1.01)
+
+    def test_carried_coverage_survives_split_silhouette_and_leaves_new_occluder_gray(self):
+        yy, xx = np.mgrid[:160, :280]
+        subject = ((xx-136)/48)**2 + ((yy-80)/43)**2 < 1
+        reference = np.full((160, 280), 26, np.uint8)
+        grain = np.random.default_rng(44).integers(-5, 6, subject.sum())
+        reference[subject] = 70 + 105*(xx[subject]-88)/96 + grain
+        occluded = reference.copy()
+        occluded[:, 139:147] = 234  # bar splits the object's silhouette
+        frames = [reference, occluded]
+        hints = [ColorHint(0, 111, 76, (180, 30, 20))]
+        engine = Colorizer(frames.__getitem__)
+        # Start on the occluded frame, without any sequential playback history.
+        result = engine.render(1, hints, coverage=.93)
+        self.assertGreater(np.mean(np.ptp(result[65:96, 152:170], axis=2) > 40), .95)
+        self.assertEqual(int(np.ptp(result[65:96, 141:145], axis=2).max()), 0)
+        self.assertEqual(int(np.ptp(result[:16], axis=2).max()), 0)
+        engine.render(0, hints, coverage=.93)
+        np.testing.assert_array_equal(engine.render(1, hints, coverage=.93), result)
+
+    def test_oversized_merged_outline_is_rejected_against_reference(self):
+        shape = (100, 110)
+        guide = np.full(shape, 125, np.uint8)
+        strict = np.zeros(shape, np.float32)
+        strict[38:62, 38:62] = 1
+        expected = np.zeros(shape, np.uint8)
+        expected[35:65, 35:65] = 1
+        # An adjacent structure has joined the previously independent contour.
+        contour = np.array([[[26, 24]], [[79, 24]], [[79, 77]], [[26, 77]]], np.int32)
+        surfaces = [(cv2.contourArea(contour), cv2.boundingRect(contour), contour)]
+        broad = strict.copy()
+        _broader_support(broad, surfaces, 49, 49, 1., np.ones(shape, np.float32), False, guide)
+        self.assertGreater(float(broad[71, 71]), .9)
+        tested = strict.copy()
+        _broader_support(tested, surfaces, 49, 49, 1., np.ones(shape, np.float32), False, guide, expected)
+        np.testing.assert_array_equal(tested, strict)
 
     def test_cancelled_or_invalid_input(self):
         with self.assertRaises(CancelledError):

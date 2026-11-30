@@ -92,7 +92,7 @@ def _track_rotation(reference, current, x, y, radius):
         # Verify the inverse maps the match uniquely back to the original site.
         back = _match(reference, _rotated_patch(current, px, py, radius, -refined))
         if back is not None and abs(back[0]+radius-x) <= 2 and abs(back[1]+radius-y) <= 2:
-            return px, py
+            return px, py, refined
     return None
 
 
@@ -108,14 +108,14 @@ def _track(reference, current, x, y):
         original_site = current[y0:y1, x0:x1]
         if (cv2.norm(original_site, patch, cv2.NORM_L1) / patch.size < 1.5
                 and abs(center_tone - float(np.median(current[sy:ey, sx:ex]))) < 5):
-            return x, y
+            return x, y, 0.
         if deviation < 4:
             continue
 
         if size == radius*2:
             rotated = _track_rotation(reference, current, x, y, round(radius*1.5))
             if rotated is not None:
-                px, py = rotated
+                px, py, _ = rotated
                 a, b, c, d = _patch_bounds(px, py, 2, current.shape)
                 if abs(center_tone - float(np.median(current[b:d, a:c]))) <= 26:
                     return rotated
@@ -132,7 +132,7 @@ def _track(reference, current, x, y):
         matched = current[top:top+patch.shape[0], left:left+patch.shape[1]]
         back = _match(reference, matched)
         if back is not None and abs(back[0]-x0) <= 2 and abs(back[1]-y0) <= 2:
-            return x+dx, y+dy
+            return x+dx, y+dy, 0.
     return None
 
 
@@ -181,13 +181,20 @@ def _closed_surfaces(guide):
     return surfaces
 
 
-def _broader_support(affinity, surfaces, px, py, coverage, detail, neutral, guide):
+def _broader_support(affinity, surfaces, px, py, coverage, detail, neutral, guide, expected=None):
     core = affinity > .35
     core_mask = core.view(np.uint8)
     size = cv2.countNonZero(core_mask)
     _, _, core_w, core_h = cv2.boundingRect(core_mask)
+    outline = None
+    max_span = 2.5 + max(0., coverage-.5)*3
+    expected_area = cv2.countNonZero(expected) if expected is not None else None
     for area, (x, y, w, h), contour in surfaces:
-        if w > max(20, 2.5*core_w) or h > max(20, 2.5*core_h):
+        if w > max(20, max_span*core_w) or h > max(20, max_span*core_h):
+            continue
+        if (w > 2.5*core_w or h > 2.5*core_h) and area < .6 * cv2.contourArea(cv2.convexHull(contour)):
+            continue
+        if expected_area is not None and area > 1.8*expected_area:
             continue
         if not (x <= px < x+w and y <= py < y+h) or area < .7*size:
             continue
@@ -198,12 +205,15 @@ def _broader_support(affinity, surfaces, px, py, coverage, detail, neutral, guid
             continue
         local = np.zeros((h, w), np.uint8)
         cv2.drawContours(local, [contour], -1, 1, cv2.FILLED, offset=(-x, -y))
+        if expected is not None and cv2.countNonZero(expected[y:y+h, x:x+w] & local) < .55*area:
+            continue
         if np.count_nonzero(core[y:y+h, x:x+w] & (local != 0)) < .75*size:
             continue
         # Fill the inside of the measured outline; avoid crossing it to chase
         # a similar tone elsewhere in the scene. Keep fine specular detail.
         inside = cv2.GaussianBlur(local.astype(np.float32), (3, 3), .7,
                                   borderType=cv2.BORDER_CONSTANT)
+        outline = (x, y, inside.copy())
         inside *= (coverage * (2.-coverage)) * detail[y:y+h, x:x+w]
         np.maximum(affinity[y:y+h, x:x+w], inside, out=affinity[y:y+h, x:x+w])
         break
@@ -224,6 +234,7 @@ def _broader_support(affinity, surfaces, px, py, coverage, detail, neutral, guid
         local = np.maximum(1.-((xx-px)**2+(yy-py)**2)/radius**2, 0)**2
         np.maximum(affinity[y:bottom, x:right], coverage*local,
                    out=affinity[y:bottom, x:right])
+    return outline
 
 
 def _normalize_hints(chroma, total, neutral):
@@ -306,6 +317,7 @@ class Colorizer:
         self.read_gray = read_gray
         self.cancelled = cancelled
         self._references = OrderedDict()
+        self._outlines = OrderedDict()
         self.last_positions = ()
 
     def _check_cancelled(self):
@@ -328,6 +340,20 @@ class Colorizer:
                 self._references.popitem(last=False)
         self._references.move_to_end(index)
         return self._references[index]
+
+    def _original_outline(self, reference, frame, x, y, coverage):
+        key = (frame, x, y, coverage)
+        if key not in self._outlines:
+            gradient = cv2.morphologyEx(reference, cv2.MORPH_GRADIENT,
+                                        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+            core = _influence(reference, gradient, x, y, coverage)
+            outline = _broader_support(core, _closed_surfaces(reference), x, y, coverage,
+                                       np.ones_like(core), False, reference)
+            self._outlines[key] = outline
+            if len(self._outlines) > 8:
+                self._outlines.popitem(last=False)
+        self._outlines.move_to_end(key)
+        return self._outlines[key]
 
     def render(self, index, hints, strength=1.0, coverage=.5):
         if not isinstance(index, Integral) or index < 0 or not 0 <= strength <= 1:
@@ -361,19 +387,39 @@ class Colorizer:
                 raise ValueError('Color sample is outside the source image.')
             x = min(w-1, int((hint.x + .5) * scale_x))
             y = min(h-1, int((hint.y + .5) * scale_y))
-            point = (x, y)
+            point = (x, y, 0.)
+            reference = None
             if hint.frame != index:
-                point = _track(self._reference(hint.frame, gray.shape), guide, x, y)
+                reference = self._reference(hint.frame, gray.shape)
+                point = _track(reference, guide, x, y)
             if point is None:
                 positions.append(None)
                 continue
-            px, py = point
+            px, py, angle = point
             positions.append((int(np.clip(hint.x + round((px-x)/scale_x), 0, source_w-1)),
                               int(np.clip(hint.y + round((py-y)/scale_y), 0, source_h-1))))
             r, g, b = hint.rgb
             affinity = _influence(guide, gradient, px, py, coverage)
+            expected = None
+            if coverage > .5 and reference is not None and not (r == g == b):
+                outline = self._original_outline(reference, hint.frame, x, y, coverage)
+                if outline is not None:
+                    left, top, mask = outline
+                    # Align the original material footprint directly to this
+                    # frame. A changed or occluded surface loses support.
+                    matrix = cv2.getRotationMatrix2D((x, y), angle, 1.)
+                    matrix[:, 2] += (px-x, py-y)
+                    aligned = cv2.warpAffine(reference, matrix, (w, h))
+                    matrix[:, 2] += matrix[:, :2] @ np.array((left, top))
+                    footprint = cv2.warpAffine(mask, matrix, (w, h))
+                    residual = cv2.GaussianBlur(cv2.absdiff(guide, aligned), (3, 3), .8)
+                    agreement = np.clip((38.-residual.astype(np.float32))/28., 0., 1.)
+                    carried = footprint * agreement * detail * min(1., (coverage-.5)*3)
+                    expected = (footprint > .35).view(np.uint8)
             if coverage:
-                _broader_support(affinity, surfaces, px, py, coverage, detail, r == g == b, guide)
+                _broader_support(affinity, surfaces, px, py, coverage, detail, r == g == b, guide, expected)
+                if expected is not None:
+                    np.maximum(affinity, carried, out=affinity)
             distance = ((xx - px).astype(np.float32)**2 + (yy - py).astype(np.float32)**2) / reach**2
             # Each selected pixel anchors its own hue even when two samples
             # have identical gray levels and sit only a few pixels apart.
