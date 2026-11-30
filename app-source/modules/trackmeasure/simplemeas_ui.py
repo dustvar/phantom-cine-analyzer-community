@@ -24,7 +24,7 @@ from camera_comparator_ui import CameraComparatorPanel
 from camera_control_ui import CameraControlPanel
 from video_overlay_ui import VideoOverlayPanel
 from bos_ui import BOSPanel
-from colorize_ui import ColorizePanel
+from angular_motion_ui import AngularMotionPanel
 from event_finder_ui import EventFinderPanel
 from workspace_job_ui import WorkspaceJobMixin
 from viewer_timeline import frame_label, copy_options
@@ -1954,7 +1954,7 @@ class MainWindow(TrackingDataEditMixin, OrientationMixin, GuidedTrackingMixin, W
             event.ignore()
             return
         if not all((self.bos_panel.shutdown(), self.overlay_panel.shutdown(), self.comparator_panel.shutdown(),
-                    self.event_finder.shutdown(), self.camera_control.shutdown(), self.colorize_panel.shutdown())):
+                    self.event_finder.shutdown(), self.camera_control.shutdown(), self.angular_motion_panel.shutdown())):
             self.status_bar.setText('Finishing active work before closing…')
             QTimer.singleShot(100, self.close)
             event.ignore()
@@ -2020,8 +2020,8 @@ class MainWindow(TrackingDataEditMixin, OrientationMixin, GuidedTrackingMixin, W
         self.workflow_stack.addWidget(self.overlay_panel)
         self.bos_panel = BOSPanel(self)
         self.workflow_stack.addWidget(self.bos_panel)
-        self.colorize_panel = ColorizePanel(self)
-        self.workflow_stack.addWidget(self.colorize_panel)
+        self.angular_motion_panel = AngularMotionPanel(self)
+        self.workflow_stack.addWidget(self.angular_motion_panel)
         self.event_finder = EventFinderPanel(self)
         self.event_finder.openInViewer.connect(self._open_event_in_viewer)
         self.workflow_stack.addWidget(self.event_finder)
@@ -2086,11 +2086,11 @@ class MainWindow(TrackingDataEditMixin, OrientationMixin, GuidedTrackingMixin, W
         self.bos_tool.setAccessibleName('Background-Oriented Schlieren (BOS)')
         self.bos_tool.clicked.connect(self._show_bos)
         self.bos_tool.hide()
-        self.colorize_tool = QToolButton(self.analysis_tools)
-        self.colorize_tool.setCheckable(True)
-        self.colorize_tool.setAccessibleName('Colorize')
-        self.colorize_tool.clicked.connect(self._show_colorize)
-        self.colorize_tool.hide()
+        self.angular_motion_tool = QToolButton(self.analysis_tools)
+        self.angular_motion_tool.setCheckable(True)
+        self.angular_motion_tool.setAccessibleName('Angular Motion')
+        self.angular_motion_tool.clicked.connect(self._show_angular_motion)
+        self.angular_motion_tool.hide()
         self.track_tool = QIconTextButton("Track", os.path.join(dir_path, "images", "target-32.png"), "Manual/Auto tracking", checkable=True, icon_size=QSize(20, 20))
         self.two_pt_tool = QIconTextButton("Distance", os.path.join(dir_path, "images", "line-32.png"), "2-point analysis", checkable=True, icon_size=QSize(20, 20))
         self.three_pt_tool = QIconTextButton("Angle", os.path.join(dir_path, "images", "angle-32.png"), "3-point analysis", checkable=True, icon_size=QSize(20, 20))
@@ -2103,7 +2103,7 @@ class MainWindow(TrackingDataEditMixin, OrientationMixin, GuidedTrackingMixin, W
         self.analysis_tools_bg.addButton(self.comparator_tool)
         self.analysis_tools_bg.addButton(self.overlay_tool)
         self.analysis_tools_bg.addButton(self.bos_tool)
-        self.analysis_tools_bg.addButton(self.colorize_tool)
+        self.analysis_tools_bg.addButton(self.angular_motion_tool)
         self.analysis_tools_bg.addButton(self.event_tool)
         self.analysis_tools_bg.addButton(self.track_tool)
         self.analysis_tools_bg.addButton(self.two_pt_tool)
@@ -5688,7 +5688,7 @@ class MainWindow(TrackingDataEditMixin, OrientationMixin, GuidedTrackingMixin, W
 
     def _leave_camera_comparator(self):
         self.bos_panel.pause()
-        self.colorize_panel.pause()
+        self.angular_motion_panel.pause()
         self.comparator_panel.pause()
         self.overlay_panel.pause()
         for shortcut, enabled in getattr(self, '_comparator_saved_shortcuts', []):
@@ -5750,18 +5750,18 @@ class MainWindow(TrackingDataEditMixin, OrientationMixin, GuidedTrackingMixin, W
             if self.load_cine_thread is not None:
                 self._pending_event_jump = (str(resolved), index)
 
-    def _show_colorize(self, checked=False, *, restore=False):
-        if not self._open_analysis_panel(self.colorize_panel):
+    def _show_angular_motion(self, checked=False, *, restore=False):
+        if not self._open_analysis_panel(self.angular_motion_panel):
             return
         paths = [context['cine_path'] for context in self.vm.workspace_contexts]
-        saved = self.colorize_panel.settings()
-        # Keep a separately chosen Colorize source until the workspace Cine changes.
+        saved = self.angular_motion_panel.settings()
+        # Keep a separately chosen Angular Motion source until the workspace Cine changes.
         workspace_path = self.cine_path or ''
-        same_workspace = workspace_path == getattr(self, '_colorize_workspace_source', None)
+        same_workspace = workspace_path == getattr(self, '_angular_motion_workspace_source', None)
         active = saved['path'] if restore or (saved['path'] and same_workspace) else workspace_path or saved['path']
-        self._colorize_workspace_source = workspace_path
+        self._angular_motion_workspace_source = workspace_path
         position = saved['position'] if active == saved['path'] else self.vm.active_frame
-        self.colorize_panel.set_sources(paths, active or None, position)
+        self.angular_motion_panel.set_sources(paths, active or None, position)
 
     def _show_bos(self, checked=False, *, restore=False):
         if not self._open_analysis_panel(self.bos_panel):

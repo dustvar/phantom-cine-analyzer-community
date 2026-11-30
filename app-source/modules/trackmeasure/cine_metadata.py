@@ -271,11 +271,11 @@ class CineHandler(BaseCineHandler):
             return np.append(selected, values[last])
         return selected.copy()
 
-    def relative_capture_timestamps(self):
+    def relative_capture_timestamps(self, indices=None):
         """Read TIME64 relative to frame zero without epoch-float precision loss.
 
-        A separate float64 time per frame is the only allocation; image pixels
-        stay memory mapped. A missing/truncated tag is never replaced by data
+        Optional indices select a bounded subset while the tag stays memory mapped.
+        A missing/truncated tag is never replaced by data
         read beyond the tag into another block.
         """
         info = self._timestamp_block_info
@@ -287,8 +287,13 @@ class CineHandler(BaseCineHandler):
             raise ValueError('Truncated Cine capture timestamp block.')
         pairs = np.frombuffer(self._mmap, dtype='<u4', count=count*2, offset=offset).reshape(-1,2)
         first_fraction, first_seconds = map(int,pairs[0])
-        result = np.empty(count,dtype=np.float64)
-        for start in range(0,count,65536):
+        if indices is not None:
+            indices = np.asarray(indices)
+            if indices.ndim != 1 or indices.dtype.kind not in 'iu' or np.any(indices < 0) or np.any(indices >= count):
+                raise ValueError('Invalid Cine timestamp indices.')
+            pairs = pairs[indices]
+        result = np.empty(len(pairs),dtype=np.float64)
+        for start in range(0,len(pairs),65536):
             block = pairs[start:start+65536]
             result[start:start+len(block)] = ((block[:,1].astype(np.int64)-first_seconds)
                 +(block[:,0].astype(np.int64)-first_fraction)/2**32)

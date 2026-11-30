@@ -16,7 +16,8 @@ TOOLBAR_SPACING = 6
 # Each icon is drawn on the same 24-unit grid; Qt owns hover and focus feedback.
 GLYPHS = {
     'camera': [[(2,6),(15,6),(15,18),(2,18),(2,6)],[(15,10),(21,7),(21,17),(15,14)]],
-    'colorize': [[(3,20),(5,15),(14,6),(18,10),(9,19),(3,20)],[(12,6),(18,12)],[(15,7),(19,3),(21,5),(17,9)]],
+    'angular_motion': [[(5,18),(3,14),(3,10),(5,6),(9,3),(14,3),(18,5),(21,9)],
+                       [(16,9),(21,9),(21,4)],[(12,12),(17,16)],[(11,13),(13,11)]],
     'viewer': [[(3,4),(21,4),(21,20),(3,20),(3,4)],[(10,8),(16,12),(10,16),(10,8)]],
     'event': [[(2,15),(7,15),(10,6),(13,18),(16,11),(22,11)]],
     'overlay': [[(3,3),(16,3),(16,15),(3,15),(3,3)],[(7,18),(7,21),(21,21),(21,8),(19,8)]],
@@ -107,7 +108,7 @@ NAVIGATION = (
     ('Workspace', (
         ('camera_control_tool','Camera Control','camera','Connect a Phantom and monitor live footage'),
         ('viewer_tool','Viewer','viewer','Play, trim, grade and export Cines'),
-        ('colorize_tool','Colorize','colorize','Assign colors to points in monochrome footage'))),
+        ('angular_motion_tool','Angular Motion','angular_motion','Plot brightness around a ring and measure apparent rotation'))),
     ('Setup', (
         ('scale_tool','Calibrate','scale','Set the physical scale from two image points before measuring'),)),
     ('Analysis', (

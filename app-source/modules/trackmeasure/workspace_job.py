@@ -123,17 +123,18 @@ def media_paths(payload):
         paths.append(context['source'])
         for copy in context['fields']['viewer_edit'].get('copies',[]):
             if copy.get('source_path'):paths.append(copy['source_path'])
-    for name in ('bos', 'event_finder', 'colorize'):
+    for name in ('bos', 'event_finder', 'angular_motion', 'colorize'):
         source = payload.get(name, {}).get('path')
         if source:
             paths.append(source)
-    other_colors = payload.get('colorize_sources', [])
-    if not isinstance(other_colors, list):
-        raise ValueError('Invalid Colorize sources.')
-    for state in other_colors:
-        if not isinstance(state, dict) or not isinstance(state.get('path'), str) or not state['path']:
-            raise ValueError('Invalid Colorize source.')
-        paths.append(state['path'])
+    for key in ('angular_motion_sources', 'colorize_sources'):
+        extra_sources = payload.get(key, [])
+        if not isinstance(extra_sources, list):
+            raise ValueError('Invalid saved source list.')
+        for state in extra_sources:
+            if not isinstance(state, dict) or not isinstance(state.get('path'), str) or not state['path']:
+                raise ValueError('Invalid saved source.')
+            paths.append(state['path'])
     overlay=payload.get('overlay',{})
     paths.extend(p for p in overlay.get('paths',[]) if p)
     comparator=payload.get('comparator',{})
@@ -214,11 +215,12 @@ def resolve_media(payload,job_path,relink=None):
         context['source']=mapping[context['source']]
         for copy in context['fields']['viewer_edit']['copies']:
             if copy.get('source_path'):copy['source_path']=mapping[copy['source_path']]
-    for name in ('bos', 'event_finder', 'colorize'):
+    for name in ('bos', 'event_finder', 'angular_motion', 'colorize'):
         if result.get(name, {}).get('path'):
             result[name]['path'] = mapping[result[name]['path']]
-    for state in result.get('colorize_sources', []):
-        state['path'] = mapping[state['path']]
+    for key in ('angular_motion_sources', 'colorize_sources'):
+        for state in result.get(key, []):
+            state['path'] = mapping[state['path']]
     if 'overlay' in result:result['overlay']['paths']=[mapping[p] if p else '' for p in result['overlay']['paths']]
     if 'comparator' in result:
         c=result['comparator'];c['states']={mapping[p]:s for p,s in c.get('states',{}).items()}
@@ -226,37 +228,37 @@ def resolve_media(payload,job_path,relink=None):
     return result
 
 
-def validate_colorize_sources(payload):
-    """Check the saved image coordinates and ranges before replacing an open job."""
-    from colorize_frames import validate_colorize_settings
+def validate_angular_sources(payload):
+    """Verify source-relative selections before replacing the current workspace."""
+    from angular_motion_ui import validate_angular_settings
     from cine_metadata import read_metadata
-    from viewer_media import open_media
-    payload['colorize'] = validate_colorize_settings(payload.get('colorize', {}))
-    payload['colorize_sources'] = [validate_colorize_settings(s) for s in payload.get('colorize_sources', [])]
+    active = validate_angular_settings(payload.get('angular_motion', {}))
+    others = [validate_angular_settings(s) for s in payload.get('angular_motion_sources', [])]
     seen = set()
-    for state in [payload['colorize'], *payload['colorize_sources']]:
+    for state in [active, *others]:
         path = state['path']
         if not path:
-            if state['hints']:
-                raise ValueError('Color references need source footage.')
+            if state['ring'] or state['measurements']:
+                raise ValueError('Saved angular selections need source footage.')
             continue
         if path in seen:
-            raise ValueError('Duplicate Colorize source.')
+            raise ValueError('Duplicate Angular Motion source.')
         seen.add(path)
-        if Path(path).suffix.lower() == '.cine':
-            md = read_metadata(path)
-        else:
-            reader = open_media(path)
-            try:
-                md = reader.metadata
-            finally:
-                reader.close()
-        last = state['last'] if state['last'] is not None else state['first']
-        if max(state['position'], last) >= md.ImageCount:
-            raise ValueError('Saved Colorize frame is outside the footage.')
-        if any(h['x'] >= md.ImWidth or h['y'] >= md.ImHeight or h['frame'] >= md.ImageCount
-               for h in state['hints']):
-            raise ValueError('Saved color reference is outside the footage.')
+        md = read_metadata(path)
+        last = state['last'] if state['last'] is not None else md.ImageCount - 1
+        if max(state['position'], state['first'], last) >= md.ImageCount:
+            raise ValueError('Saved angular frame is outside the Cine.')
+        if state['ring']:
+            x, y, _, outer = state['ring']
+            if not (0 <= x < md.ImWidth and 0 <= y < md.ImHeight):
+                raise ValueError('Saved ring center is outside the Cine.')
+            if outer > math.hypot(md.ImWidth, md.ImHeight):
+                raise ValueError('Saved ring is larger than the Cine diagonal.')
+        for line in state['measurements']:
+            if any(point[0] >= md.ImageCount for point in line):
+                raise ValueError('Saved angular measurement is outside the Cine.')
+    payload['angular_motion'] = active
+    payload['angular_motion_sources'] = others
 
 
 def validate_context(saved,context):

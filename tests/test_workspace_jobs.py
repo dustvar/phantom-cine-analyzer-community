@@ -75,12 +75,12 @@ class WorkspaceJobUITests(unittest.TestCase):
         self.app.processEvents()
     def tearDown(self):
         for w in self.windows:
-            w._stop_playback();w.overlay_panel.shutdown();w.comparator_panel.shutdown();w.colorize_panel.shutdown()
+            w._stop_playback();w.overlay_panel.shutdown();w.comparator_panel.shutdown();w.angular_motion_panel.shutdown()
             deadline=time.monotonic()+15
-            while w.overlay_panel.busy() or w.comparator_panel.busy() or w.colorize_panel.busy():
+            while w.overlay_panel.busy() or w.comparator_panel.busy() or w.angular_motion_panel.busy():
                 self.app.processEvents();time.sleep(.01)
                 if time.monotonic()>deadline:break
-            w.overlay_panel.shutdown();w.comparator_panel.shutdown();w.colorize_panel.shutdown();w.vm.close_workspace();w.hide();w.deleteLater()
+            w.overlay_panel.shutdown();w.comparator_panel.shutdown();w.angular_motion_panel.shutdown();w.vm.close_workspace();w.hide();w.deleteLater()
         self.app.processEvents();self.hook.stop();self.temp.cleanup()
         self.assertEqual(self.errors,[])
     def track(self,w):
@@ -146,55 +146,61 @@ class WorkspaceJobUITests(unittest.TestCase):
         other.viewer_tool.click()
         self.assertIs(other.workflow_stack.currentWidget(), other.tab_splitter)
 
-    def test_colorize_standalone_job_restores_references_and_relinks(self):
+    def test_angular_job_keeps_ring_and_measurements_after_media_relink(self):
         source = self.make_window()
-        source.mode_actions[source.colorize_tool].trigger()
-        panel = source.colorize_panel
+        source.mode_actions[source.angular_motion_tool].trigger()
+        panel = source.angular_motion_panel
         self.assertIs(source.workflow_stack.currentWidget(), panel)
+        self.assertNotIn('Colorize', [a.text() for a in source.mode_actions.values()])
         path = str(self.paths[0].resolve())
-        settings = dict(panel.settings(), path=path, position=4, first=1, last=8, fps=48.,
-                        strength=.7, coverage=.92,
-                        hints=[dict(frame=3, x=12, y=24, rgb=[16, 190, 205])])
+        settings = dict(panel.settings(), path=path, position=4, first=1, last=9,
+                        ring=[49., 38., 12., 22.], sampling='all',
+                        measurements=[[[3, 351.], [7, 371.]]])
         panel.apply_settings(settings)
         second = str(self.paths[1].resolve())
         panel.set_sources([path, second], second)
         panel.set_sources([path, second], path)
-        job = self.root / 'color.pcajob'
+        job = self.root / 'angular.pcajob'
         source.save_job_path(job)
         source.viewer_tool.click()
-        source.mode_actions[source.colorize_tool].trigger()
+        source.mode_actions[source.angular_motion_tool].trigger()
         self.assertEqual(panel.settings(), settings)
 
         moved = self.paths[0].rename(self.root / 'moved.cine')
         restored = self.make_window()
         restored.open_job_path(job, relink=lambda old: str(moved))
-        self.assertIs(restored.workflow_stack.currentWidget(), restored.colorize_panel)
-        self.assertTrue(restored.mode_actions[restored.colorize_tool].isChecked())
-        self.assertEqual(restored.colorize_panel.settings(), dict(settings, path=str(moved.resolve())))
-        self.assertIn(second, restored.colorize_panel.remembered)
-        self.assertGreaterEqual(restored.colorize_panel.source.findData(second), 0)
+        self.assertIs(restored.workflow_stack.currentWidget(), restored.angular_motion_panel)
+        self.assertTrue(restored.mode_actions[restored.angular_motion_tool].isChecked())
+        self.assertEqual(restored.angular_motion_panel.settings(), dict(settings, path=str(moved.resolve())))
+        self.assertIn(second, restored.angular_motion_panel.remembered)
 
-    def test_invalid_color_reference_keeps_open_job(self):
-        source = str(self.paths[0].resolve())
-        job = self.root / 'invalid-color.pcajob'
+    def test_invalid_angular_ring_keeps_open_job(self):
         state = self.w.capture_job()
-        state['colorize'].update(path=source, hints=[dict(frame=0, x=100, y=24, rgb=[100, 0, 120])])
+        state['angular_motion'].update(path=str(self.paths[0].resolve()), ring=[102., 40., 12., 22.])
+        job = self.root / 'invalid.pcajob'
         save_job(job, state)
         handler = self.w.vm.cine_handler
-        with self.assertRaisesRegex(ValueError, 'color reference'):
+        with self.assertRaisesRegex(ValueError, 'ring center'):
             self.w.open_job_path(job)
         self.assertIs(self.w.vm.cine_handler, handler)
-        self.assertIs(self.w.workflow_stack.currentWidget(), self.w.tab_splitter)
 
-    def test_colorize_omitted_in_older_job(self):
-        job = self.root / 'old.pcajob'
-        data = self.w.capture_job()
-        del data['colorize']
+    def test_old_standalone_colorize_job_opens_source_and_keeps_legacy_edits(self):
+        source = self.make_window()
+        data = source.capture_job()
+        del data['angular_motion'], data['angular_motion_sources']
+        data['view']['workflow'] = 'colorize'
+        path = str(self.paths[0].resolve())
+        data['colorize'] = dict(path=path, position=6, hints=[dict(frame=6, x=12, y=9, rgb=[250, 80, 10])])
+        job = self.root / 'color.pcajob'
         save_job(job, data)
         restored = self.make_window()
         restored.open_job_path(job)
-        self.assertFalse(restored.colorize_panel.settings()['hints'])
-        self.assertIs(restored.workflow_stack.currentWidget(), restored.tab_splitter)
+        self.assertIs(restored.workflow_stack.currentWidget(), restored.angular_motion_panel)
+        self.assertEqual(restored.angular_motion_panel.settings()['path'], path)
+        self.assertEqual(restored.angular_motion_panel.settings()['position'], 6)
+        resaved = self.root / 'saved-again.pcajob'
+        restored.save_job_path(resaved)
+        self.assertEqual(read_job(resaved)['colorize'], data['colorize'])
 
     def test_overlay_navigation_keeps_tracking_and_shortcuts(self):
         self.track(self.w);expected=deepcopy(self.w.vm.track_data)

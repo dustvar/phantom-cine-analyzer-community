@@ -192,5 +192,5 @@ QLabel#source_heading { color: #eee7f5; font: bold 24px "Menlo", "Consolas", mon
 QPushButton#source_choose, QPushButton#cine_upload_button { background: #4a3657; color: #fff3ff; border: 1px solid #b58dcb; padding: 3px 12px; }
 QPushButton#cine_upload_button { min-height: 30px; }
 QPushButton#source_choose[hint="true"], QPushButton#source_choose:hover, QPushButton#cine_upload_button:hover { background: #634572; border-color: #edc2ff; }
-QWidget#eventFinderPanel, QWidget#bos_workspace, QWidget#colorize_workspace { background: #16191e; }
+QWidget#eventFinderPanel, QWidget#bos_workspace, QWidget#angular_motion_workspace { background: #16191e; }
 QFrame#eventFinderInspector { border: 1px solid #353940; }

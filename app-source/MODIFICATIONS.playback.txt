@@ -586,3 +586,8 @@ Camera Control 1.14.21
 1.15.9 Beta — Color coverage during motion
 - The outline around a color reference helps keep coverage steady when part of
   a moving object’s edge becomes hard to distinguish from its surroundings.
+
+1.15.10 Beta — Angular Motion
+- Replace the Colorize workspace with an angle-and-time chart of image brightness
+  sampled around an adjustable ring. Measure apparent angular motion along a
+  visible trail and compare different portions of a recording.
