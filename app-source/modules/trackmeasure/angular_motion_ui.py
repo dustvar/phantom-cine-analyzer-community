@@ -1,9 +1,9 @@
-"""Set an image annulus, inspect its angular brightness over time and measure streaks."""
+"""Project brightness in a selected image region and compare motion over time."""
 
 from concurrent.futures import CancelledError
 from copy import deepcopy
 from dataclasses import dataclass
-from math import hypot, isfinite
+from math import isfinite
 from pathlib import Path
 import csv
 import os
@@ -12,14 +12,13 @@ import threading
 from time import monotonic
 
 import numpy as np
-from PySide6.QtCore import QPointF, QSignalBlocker, QThread, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QSignalBlocker, QThread, Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
-    QDoubleSpinBox,
+    QDialog,
     QFileDialog,
-    QFrame,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
@@ -27,20 +26,29 @@ from PySide6.QtWidgets import (
     QMenu,
     QProgressBar,
     QPushButton,
-    QSlider,
     QSpinBox,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
-from angular_motion import Annulus, MAX_SAMPLES, measure_rotation, overview_step, scan_annulus
-from angular_motion_chart import ACCENTS, AngularChart, duration_text
+from angular_motion import (
+    MAX_SAMPLES,
+    default_region,
+    measure_rotation,
+    overview_step,
+    scan_region,
+    validate_region,
+)
+from angular_motion_chart import ACCENTS, AngularChart, DirectionChart, duration_text
+from angular_motion_regions import HINTS, RegionView
 from angular_motion_timeline import AngularTimeline
-from camera_comparator_ui import ImageView
+from angular_motion_transport import AngularTransport
+from motion_streaks import extract_streaks
 from event_cine_source import EventCineSource
 from event_finder_ui_worker import RecordingWorker
 
@@ -52,8 +60,11 @@ def default_angular_settings():
         first=0,
         last=None,
         ring=None,
+        region=None,
+        projection="rotation",
         sampling="overview",
         measurements=[],
+        linear_measurements={"x": [], "y": []},
         analyzed=False,
         repeat=False,
         stretch=True,
@@ -92,24 +103,44 @@ def validate_angular_settings(state):
         ):
             raise ValueError("Invalid Angular Motion ring.")
         v["ring"] = list(ring)
-    if not isinstance(v["measurements"], list):
-        raise ValueError("Invalid angular measurements.")
-    for pair in v["measurements"]:
-        if (
-            not isinstance(pair, (list, tuple))
-            or len(pair) != 2
-            or not all(
-                isinstance(p, (list, tuple))
-                and len(p) == 2
-                and index(p[0])
-                and number(p[1])
-                and 0 <= p[1] <= 720
-                for p in pair
-            )
-            or pair[0][0] == pair[1][0]
-        ):
-            raise ValueError("Invalid angular measurement endpoints.")
+    if v["projection"] not in ("rotation", "x", "y", "xy"):
+        raise ValueError("Invalid brightness projection.")
+    if v["region"] is not None:
+        region = validate_region(v["region"])
+        if region["shape"] == "annulus":
+            v["ring"], v["region"] = region["geometry"], None
+        else:
+            v["ring"], v["region"] = None, region
+    if not isinstance(v["linear_measurements"], dict) or set(v["linear_measurements"]) != {"x", "y"}:
+        raise ValueError("Invalid X/Y measurements.")
+    for axis, pairs in dict(rotation=v["measurements"], **v["linear_measurements"]).items():
+        if not isinstance(pairs, list):
+            raise ValueError("Invalid streak measurements.")
+        for pair in pairs:
+            if (
+                not isinstance(pair, (list, tuple))
+                or len(pair) != 2
+                or not all(
+                    isinstance(p, (list, tuple))
+                    and len(p) == 2
+                    and index(p[0])
+                    and number(p[1])
+                    and p[1] >= 0
+                    and (axis != "rotation" or p[1] <= 720)
+                    for p in pair
+                )
+                or pair[0][0] == pair[1][0]
+            ):
+                raise ValueError("Invalid streak measurement endpoints.")
     return v
+
+
+def selected_region(state):
+    if state["region"] is not None:
+        return state["region"]
+    if state["ring"] is not None:
+        return {"shape": "annulus", "geometry": state["ring"]}
+    return None
 
 
 def _stretch_preview(raw, black, white):
@@ -147,115 +178,15 @@ class PreviewRequest:
         return RingPreviewSource(self.path)
 
 
-class RingView(ImageView):
-    ringEdited = Signal(object)
-
-    def __init__(self):
-        super().__init__()
-        self.setAccessibleName("Angular Motion source and ring")
-        self.message = "Open a Cine to place the sampling ring."
-        self.ring = self.handle = None
-        self.setMouseTracking(True)
-        self.setToolTip(
-            "Click the center of the circular path. Drag a ring boundary to change its radius."
-        )
-
-    def set_gray(self, array):
-        self.image = QImage(
-            array.data, array.shape[1], array.shape[0], array.strides[0], QImage.Format_Grayscale8
-        ).copy()
-        self.update()
-
-    def _source_xy(self, pos):
-        r = self.image_rect()
-        return (
-            (pos.x() - r.x()) * self.image.width() / r.width() - 0.5,
-            (pos.y() - r.y()) * self.image.height() / r.height() - 0.5,
-        )
-
-    def _target(self, pos):
-        if not self.ring or not self.image or not self.image_rect().contains(pos):
-            return None
-        x, y = self._source_xy(pos)
-        cx, cy, inner, outer = self.ring
-        d = hypot(x - cx, y - cy)
-        edge = 8 * self.image.width() / self.image_rect().width()
-        if min(abs(d - inner), abs(d - outer)) <= edge and d > edge:
-            return 2 if abs(d - inner) < abs(d - outer) else 3
-        return 0
-
-    def _place(self, pos):
-        x, y = self._source_xy(pos)
-        w, h = self.image.width(), self.image.height()
-        cx, cy, ri, ro = self.ring
-        if self.handle == 0:
-            cx, cy = round(min(w - 1, max(0, x)), 1), round(min(h - 1, max(0, y)), 1)
-        else:
-            radius = round(hypot(x - cx, y - cy), 1)
-            if self.handle == 2:
-                ri = min(ro - 0.1, max(0, radius))
-            else:
-                ro = min(hypot(w, h), max(ri + 0.1, radius))
-        return [cx, cy, ri, ro]
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self.handle = self._target(event.position())
-            if self.handle is not None:
-                self.ring = self._place(event.position())
-                self.update()
-
-    def mouseMoveEvent(self, event):
-        if self.handle is not None:
-            self.ring = self._place(event.position())
-            self.update()
-        else:
-            which = self._target(event.position())
-            self.setCursor(Qt.SizeAllCursor if which in (2, 3) else Qt.CrossCursor)
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton and self.handle is not None:
-            self.ring = self._place(event.position())
-            self.handle = None
-            self.ringEdited.emit(self.ring[:])
-            self.update()
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if self.image is None or self.ring is None:
-            return
-        r = self.image_rect()
-        scale = r.width() / self.image.width()
-        cx, cy, inner, outer = self.ring
-        center = QPointF(r.x() + (cx + 0.5) * scale, r.y() + (cy + 0.5) * scale)
-        inner, outer = inner * scale, outer * scale
-        p = QPainter(self)
-        p.setClipRect(r)
-        p.setRenderHint(QPainter.Antialiasing)
-        path = QPainterPath()
-        path.setFillRule(Qt.OddEvenFill)
-        for radius in (outer, inner):
-            path.addEllipse(center, radius, radius)
-        p.fillPath(path, QBrush(QColor(135, 213, 185, 24)))
-        for color, width in ((QColor("#172324"), 3.2), (QColor("#94e4c2"), 1.4)):
-            p.setPen(QPen(color, width))
-            for radius in (inner, outer):
-                p.drawEllipse(center, radius, radius)
-            p.drawLine(center + QPointF(-5, 0), center + QPointF(5, 0))
-            p.drawLine(center + QPointF(0, -5), center + QPointF(0, 5))
-        p.setBrush(QColor("#99edcd"))
-        p.drawEllipse(center + QPointF(outer, 0), 3.0, 3.0)
-        p.drawEllipse(center - QPointF(inner, 0), 3.0, 3.0)
-
-
 class ScanJob(QThread):
     progress = Signal(int, int)
+    building_lines = Signal()
 
     def __init__(self, parent, state, last, step):
         super().__init__(parent)
         self.state, self.last, self.step = state, last, step
         self.cancel = threading.Event()
-        self.result = self.error = None
+        self.result = self.streaks = self.error = None
 
     def run(self):
         tick = 0.0
@@ -269,15 +200,19 @@ class ScanJob(QThread):
 
         try:
             s = self.state
-            self.result = scan_annulus(
+            maps = scan_region(
                 s["path"],
-                Annulus(*s["ring"]),
+                selected_region(s),
+                s["projection"],
                 s["first"],
                 self.last,
                 self.step,
                 cancel=self.cancel,
                 progress=report,
             )
+            self.building_lines.emit()
+            self.streaks = {axis: extract_streaks(m, cancel=self.cancel) for axis, m in maps.items()}
+            self.result = maps
         except CancelledError:
             pass
         except Exception as exc:
@@ -296,7 +231,8 @@ class MapCSVJob(QThread):
     def run(self):
         tmp = None
         try:
-            r = self.result
+            maps = self.result
+            first_map = next(iter(maps.values()))
             with tempfile.NamedTemporaryFile(
                 mode="w",
                 encoding="utf-8",
@@ -306,25 +242,26 @@ class MapCSVJob(QThread):
                 prefix=".pca-angular-",
                 suffix=".tmp",
             ) as f:
+                headings = ["native_frame", "capture_time_s"]
+                for axis, m in maps.items():
+                    suffix = "deg_CW" if axis == "rotation" else axis + "_px"
+                    headings.extend(f"{coord:g}_{suffix}" for coord in m.coordinates)
                 tmp = Path(f.name)
-                csv.writer(f).writerow(
-                    ["native_frame", "capture_time_s"] + [f"{a:g}_deg_CW" for a in r.angle_degrees]
-                )
-                for start in range(0, len(r.indices), 128):
+                csv.writer(f).writerow(headings)
+                for start in range(0, len(first_map.indices), 128):
                     if self.cancel.is_set():
                         return
-                    stop = min(start + 128, len(r.indices))
+                    stop = min(start + 128, len(first_map.indices))
+                    block = slice(start, stop)
                     board = np.column_stack(
-                        (
-                            r.indices[start:stop] + r.first_native,
-                            r.times[start:stop],
-                            r.intensity[start:stop],
-                        )
+                        [
+                            first_map.indices[block] + first_map.first_native,
+                            first_map.times[block],
+                            *(m.intensity[block] for m in maps.values()),
+                        ]
                     )
-                    np.savetxt(
-                        f, board, delimiter=",", fmt=["%d", "%.15g"] + ["%.7g"] * len(r.angle_degrees)
-                    )
-                    self.progress.emit(stop, len(r.indices))
+                    np.savetxt(f, board, delimiter=",", fmt=["%d", "%.15g"] + ["%.7g"] * (board.shape[1] - 2))
+                    self.progress.emit(stop, len(first_map.indices))
             if not self.cancel.is_set():
                 os.replace(tmp, self.path)
         except Exception as exc:
@@ -340,6 +277,8 @@ class AngularMotionPanel(QWidget):
         self.setObjectName("angular_motion_workspace")
         self.state = default_angular_settings()
         self.remembered = {}
+        self.maps = {}
+        self._follow_cursor = True
         self.worker = self.scan = self.export_job = self.info = None
         self.ticket = self.version = 0
         self.preview_pending = self.closing = self.auto_restore = False
@@ -376,67 +315,127 @@ class AngularMotionPanel(QWidget):
         l.setContentsMargins(0, 0, 3, 0)
         l.setSpacing(5)
         self.splitter.addWidget(left)
-        ring_header = QHBoxLayout()
-        ring_header.addWidget(QLabel("Sampling ring"))
-        ring_header.addStretch()
+        selectors = QGridLayout()
+        selectors.setSpacing(4)
+        self.shape = QComboBox()
+        self.shape.setAccessibleName("Sampling shape")
+        for name in ("Annulus", "Circle", "Square", "Rectangle", "Freehand"):
+            self.shape.addItem(name, name.lower())
+        self.shape.currentIndexChanged.connect(self._shape_changed)
+        self.projection = QComboBox()
+        self.projection.setAccessibleName("Brightness projection")
+        for label, key in (
+            ("Rotation", "rotation"),
+            ("Horizontal (X)", "x"),
+            ("Vertical (Y)", "y"),
+            ("X and Y", "xy"),
+        ):
+            self.projection.addItem(label, key)
+        self.projection.setToolTip(
+            "Average brightness by angle, by pixel column, or by pixel row inside the selected region."
+        )
+        self.projection.currentIndexChanged.connect(self._projection_changed)
+        for row, (label, field) in enumerate((("Shape", self.shape), ("Measure", self.projection))):
+            caption = QLabel(label)
+            caption.setBuddy(field)
+            selectors.addWidget(caption, row, 0)
+            selectors.addWidget(field, row, 1)
+        selectors.setColumnStretch(1, 1)
+        l.addLayout(selectors)
+
+        self.view = RegionView()
+        self.view.setMinimumSize(120, 100)
+        self.view.regionEdited.connect(self._set_region)
+        l.addWidget(self.view, 1)
         self.contrast = QComboBox()
         self.contrast.setAccessibleName("Source preview contrast")
         self.contrast.addItem("Stretch preview", True)
         self.contrast.addItem("Linear preview", False)
         self.contrast.setToolTip(
-            "Stretch the preview to see faint details. Analysis always uses the original recorded brightness."
+            "Change the source preview brightness. The maps use the recorded pixel values."
         )
         self.contrast.currentIndexChanged.connect(self._contrast_changed)
-        ring_header.addWidget(self.contrast)
-        l.addLayout(ring_header)
-        self.view = RingView()
-        self.view.ringEdited.connect(self._set_ring)
-        l.addWidget(self.view, 1)
-        ring_row = QGridLayout()
-        ring_row.setHorizontalSpacing(5)
-        ring_row.setVerticalSpacing(3)
-        self.ring_inputs = []
-        for i, label in enumerate(("Center X", "Center Y", "Inner radius", "Outer radius")):
-            sb = QDoubleSpinBox()
-            sb.setDecimals(1)
-            sb.setSingleStep(1)
+        self.region_help = QToolButton()
+        self.region_help.setText("?")
+        self.region_help.setAccessibleName("How to edit the region")
+        self.region_help.clicked.connect(
+            lambda: QToolTip.showText(
+                self.region_help.mapToGlobal(self.region_help.rect().bottomLeft()),
+                self.region_help.toolTip(),
+                self.region_help,
+            )
+        )
+        preview_row = QHBoxLayout()
+        preview_row.addWidget(self.contrast, 1)
+        preview_row.addWidget(self.region_help)
+        l.addLayout(preview_row)
+        self.transport = AngularTransport(preview_busy=lambda: self.preview_pending)
+        self.transport.seekRequested.connect(self.seek)
+        self.slider, self.frame = self.transport.slider, self.transport.frame
+        l.addWidget(self.transport)
+        self.range_button = QToolButton()
+        self.range_button.setText("Frame range")
+        self.range_button.setCheckable(True)
+        self.range_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.range_button.setArrowType(Qt.RightArrow)
+        self.analyze = QPushButton("Analyze")
+        self.analyze.setToolTip("Analyze the selected frame range using this shape and projection.")
+        self.analyze.setProperty("primaryAction", True)
+        self.analyze.clicked.connect(self._run)
+        actions = QHBoxLayout()
+        actions.addWidget(self.range_button)
+        actions.addStretch()
+        actions.addWidget(self.analyze)
+        l.addLayout(actions)
+        self.range_fields = QWidget()
+        fields = QGridLayout(self.range_fields)
+        fields.setContentsMargins(0, 0, 0, 0)
+        fields.setSpacing(3)
+        self.first, self.last = QSpinBox(), QSpinBox()
+        for row, (label, sb) in enumerate((("First frame", self.first), ("Last frame", self.last))):
             sb.setKeyboardTracking(False)
             sb.setAccessibleName(label)
-            sb.setToolTip(label + " in source pixels")
             caption = QLabel(label)
             caption.setBuddy(sb)
-            row, col = divmod(i, 2)
-            ring_row.addWidget(caption, row, col * 2)
-            ring_row.addWidget(sb, row, col * 2 + 1)
-            sb.valueChanged.connect(self._typed_ring)
-            self.ring_inputs.append(sb)
-        l.addLayout(ring_row)
-        self.ring_note = QLabel("Click the center in the image. Drag either ring to fit the band.")
-        self.ring_note.setWordWrap(True)
-        l.addWidget(self.ring_note)
-        frame_row = QHBoxLayout()
-        frame_row.setSpacing(5)
-        self.slider = QSlider(Qt.Horizontal)
-        self.slider.setAccessibleName("Seek source frame")
-        self.slider.valueChanged.connect(self.seek)
-        frame_row.addWidget(self.slider, 1)
-        self.frame = QSpinBox()
-        self.frame.setPrefix("Frame ")
-        self.frame.setKeyboardTracking(False)
-        self.frame.setAccessibleName("Native source frame")
-        self.frame.valueChanged.connect(self._native_seek)
-        frame_row.addWidget(self.frame)
-        l.addLayout(frame_row)
+            fields.addWidget(caption, row, 0)
+            fields.addWidget(sb, row, 1)
+            sb.valueChanged.connect(self._range_changed)
+        self.sampling = QComboBox()
+        self.sampling.setAccessibleName("Frame sampling")
+        self.sampling.addItem("Auto overview", "overview")
+        self.sampling.addItem("Every frame", "all")
+        self.sampling.setToolTip(
+            "Auto bounds the scan on large files. Every frame preserves the selected interval's full temporal detail."
+        )
+        self.sampling.currentIndexChanged.connect(self._sampling_changed)
+        self.full = QPushButton("Full range")
+        self.full.clicked.connect(self._full_range)
+        fields.addWidget(self.full, 2, 0)
+        fields.addWidget(self.sampling, 2, 1)
+        l.addWidget(self.range_fields)
+        self.range_fields.hide()
+        self.range_button.toggled.connect(self._show_range)
 
-        right = QWidget()
-        v = QVBoxLayout(right)
-        v.setContentsMargins(3, 0, 0, 0)
-        v.setSpacing(5)
+        right = QSplitter(Qt.Vertical)
+        right.setChildrenCollapsible(False)
         self.splitter.addWidget(right)
         self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 2)
-        self.splitter.setSizes([365, 675])
+        self.splitter.setStretchFactor(1, 3)
+        self.splitter.setSizes([255, 765])
+
+        def chart_area():
+            page = QWidget()
+            layout = QVBoxLayout(page)
+            layout.setContentsMargins(3, 0, 0, 0)
+            layout.setSpacing(2)
+            right.addWidget(page)
+            return layout
+
+        v = chart_area()
         tools = QHBoxLayout()
+        tools.setSpacing(4)
+        tools.addWidget(QLabel("Brightness"))
+        tools.addStretch()
         self.mode = QComboBox()
         self.mode.setAccessibleName("Chart interaction")
         for label, data in [
@@ -450,11 +449,10 @@ class AngularMotionPanel(QWidget):
         )
         self.mode.currentIndexChanged.connect(self._mode_changed)
         tools.addWidget(self.mode)
-        self.wrap = QPushButton("Repeat 360°")
+        self.wrap = QToolButton()
+        self.wrap.setText("Repeat 360°")
         self.wrap.setCheckable(True)
-        self.wrap.setToolTip(
-            "Repeat the same angular data above 360° to follow a streak across the seam."
-        )
+        self.wrap.setToolTip("Repeat the same angular data above 360° to follow a streak across the seam.")
         self.wrap.toggled.connect(self._wrap_changed)
         tools.addWidget(self.wrap)
         self.fit = QToolButton()
@@ -462,31 +460,51 @@ class AngularMotionPanel(QWidget):
         self.fit.setToolTip("Show the entire analyzed time range. Scroll over the chart to zoom.")
         self.fit.clicked.connect(lambda: self.chart.reset_zoom())
         tools.addWidget(self.fit)
-        tools.addStretch(1)
         self.export = QToolButton()
         self.export.setText("Export")
         self.export.setPopupMode(QToolButton.InstantPopup)
         menu = QMenu(self.export)
         self.export.setMenu(menu)
-        menu.addAction("Chart image (PNG)…", lambda: self._export("png"))
+        menu.addAction("Brightness chart (PNG)…", lambda: self._export("png"))
+        menu.addAction("Direction chart (PNG)…", lambda: self._export("direction"))
         menu.addAction("Brightness map (CSV)…", lambda: self._export("map"))
         self.measure_export = menu.addAction("Measurements (CSV)…", lambda: self._export("rates"))
-        tools.addWidget(self.export)
+        header.addWidget(self.export)
         v.addLayout(tools)
         self.chart = AngularChart()
         v.addWidget(self.chart, 1)
         self.timeline = AngularTimeline(self.chart)
         v.addWidget(self.timeline)
-        self.chart.seekFrame.connect(self.seek)
-        self.chart.measured.connect(self._measured)
+        self.chart.seekFrame.connect(self._inspect_frame)
+        self.chart.measuredAxis.connect(self._measured)
         self.chart.detailRequested.connect(self._detail)
         self.guide = QLabel()
         self.guide.setWordWrap(True)
         v.addWidget(self.guide)
-        self.rate_box = QWidget()
+
+        lower = chart_area()
+        lower_tools = QHBoxLayout()
+        lower_tools.addWidget(QLabel("Streak direction"))
+        lower_tools.addStretch()
+        self.direction_fit = QToolButton()
+        self.direction_fit.setText("Fit")
+        self.direction_fit.setToolTip("Show the full recorded time in the direction chart.")
+        self.direction_fit.clicked.connect(lambda: self.direction_chart.reset_zoom())
+        lower_tools.addWidget(self.direction_fit)
+        lower.addLayout(lower_tools)
+        self.direction_chart = DirectionChart()
+        lower.addWidget(self.direction_chart, 1)
+        self.direction_timeline = AngularTimeline(self.direction_chart)
+        lower.addWidget(self.direction_timeline)
+        self.direction_chart.seekFrame.connect(self._inspect_frame)
+        right.setSizes([350, 350])
+        self.rate_button = QToolButton()
+        self.rate_button.clicked.connect(self._show_rates)
+        header.insertWidget(header.indexOf(self.export), self.rate_button)
+        self.rate_box = QDialog(self)
+        self.rate_box.setWindowTitle("Streak measurements")
+        self.rate_box.resize(480, 250)
         rl = QVBoxLayout(self.rate_box)
-        rl.setContentsMargins(0, 0, 0, 0)
-        rl.setSpacing(2)
         self.rates = QTableWidget(0, 4)
         self.rates.setHorizontalHeaderLabels(["Streak", "Direction", "Δ time", "Apparent rate"])
         self.rates.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -494,86 +512,93 @@ class AngularMotionPanel(QWidget):
         self.rates.setSelectionMode(QAbstractItemView.SingleSelection)
         self.rates.verticalHeader().hide()
         self.rates.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.rates.setMinimumHeight(52)
-        self.rates.setMaximumHeight(102)
-        self.rates.setAccessibleName("Measured angular speeds")
-        rl.addWidget(self.rates)
+        self.rates.setAccessibleName("Measured streak speeds")
+        rl.addWidget(self.rates, 1)
         remove = QPushButton("Remove selected")
         remove.clicked.connect(self._remove_measurement)
         rr = QHBoxLayout()
         rr.addStretch()
         rr.addWidget(remove)
         rl.addLayout(rr)
-        v.addWidget(self.rate_box)
-        self._mode_changed()
-
-        footer = QFrame()
-        foot = QGridLayout(footer)
-        foot.setContentsMargins(0, 2, 0, 0)
-        foot.setHorizontalSpacing(6)
-        foot.setVerticalSpacing(3)
-        self.first = QSpinBox()
-        self.last = QSpinBox()
-        for col, (caption, sb) in enumerate((("First frame", self.first), ("Last frame", self.last))):
-            sb.setKeyboardTracking(False)
-            sb.setAccessibleName(caption)
-            lab = QLabel(caption)
-            lab.setBuddy(sb)
-            foot.addWidget(lab, 0, col * 2)
-            foot.addWidget(sb, 0, col * 2 + 1)
-            sb.valueChanged.connect(self._range_changed)
-        self.sampling = QComboBox()
-        self.sampling.setAccessibleName("Frame sampling")
-        self.sampling.addItem("Auto overview", "overview")
-        self.sampling.addItem("Every frame", "all")
-        self.sampling.setToolTip(
-            "Auto limits the number of reads on large recordings. Every frame keeps the full temporal detail of your selected range."
-        )
-        self.sampling.currentIndexChanged.connect(self._sampling_changed)
-        foot.addWidget(self.sampling, 0, 4)
-        self.full = QPushButton("Full range")
-        self.full.clicked.connect(self._full_range)
-        foot.addWidget(self.full, 0, 5)
-        foot.setColumnStretch(6, 1)
-        self.analyze = QPushButton("Analyze range")
-        self.analyze.setProperty("primaryAction", True)
-        self.analyze.clicked.connect(self._run)
-        foot.addWidget(self.analyze, 0, 7)
-        self.cancel = QPushButton("Cancel")
-        self.cancel.clicked.connect(self._cancel)
-        foot.addWidget(self.cancel, 0, 8)
         self.coverage = QLabel()
         self.coverage.setWordWrap(True)
-        foot.addWidget(self.coverage, 1, 0, 1, 9)
-        root.addWidget(footer)
+        fields.addWidget(self.coverage, 3, 0, 1, 2)
         self.progress = QProgressBar()
-        self.progress.setMaximumHeight(13)
+        self.progress.setMaximumHeight(12)
         self.progress.setTextVisible(False)
-        root.addWidget(self.progress)
+        self.cancel = QToolButton()
+        self.cancel.setText("Cancel")
+        self.cancel.clicked.connect(self._cancel)
         self.status = QLabel()
         self.status.setWordWrap(True)
-        root.addWidget(self.status)
+        footer = QHBoxLayout()
+        footer.addWidget(self.status, 1)
+        footer.addWidget(self.progress)
+        footer.addWidget(self.cancel)
+        root.addLayout(footer)
+        self._mode_changed()
         self.status.setAccessibleName("Angular analysis status")
+
+    def _show_range(self, expanded):
+        self.range_button.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
+        self.range_fields.setVisible(expanded)
+
+    def _show_rates(self):
+        self.rate_box.show()
+        self.rate_box.raise_()
+        self.rate_box.activateWindow()
 
     def _mode_changed(self, *_):
         mode = self.mode.currentData()
         self.chart.set_mode(mode)
+        rotation = self.state["projection"] == "rotation"
         hints = {
-            "seek": "Rising streaks move clockwise, falling streaks counterclockwise. Click to inspect a frame. Scroll to zoom.",
-            "measure": "Click two points on one continuous streak. Repeat 360° to measure across the angle boundary.",
-            "detail": "Drag across the time interval to analyze every frame there.",
+            "seek": "Click either chart to inspect a frame. Scroll to zoom.",
+            "measure": "Click two points on one streak."
+            + (" Repeat 360° to follow it across the seam." if rotation else ""),
+            "detail": "Drag across the brightness chart to analyze every frame in that interval.",
         }
-        self.guide.setText(
-            hints[mode] + (" The upper turn repeats the same features." if self.wrap.isChecked() else "")
-        )
+        self.guide.setText(hints[mode])
         self.guide.setToolTip(
-            "Parallel or crossing streaks show distinct visible brightness features. Sparse frame sampling can make their apparent direction ambiguous."
+            "The shaded gaps have no measured data. Sparse frame sampling can make fast motion look slower or reverse its apparent direction."
         )
 
     def _wrap_changed(self, wrapped):
         self.state["repeat"] = wrapped
         self.chart.set_wrap(wrapped)
+        self.direction_chart.set_wrap(wrapped)
         self._mode_changed()
+
+    def _shape_changed(self):
+        if self.info:
+            self._set_region(default_region(self.shape.currentData(), self.info.width, self.info.height))
+
+    def _projection_changed(self):
+        self.state["projection"] = self.projection.currentData()
+        self._mode_changed()
+        self._invalidate()
+
+    def _set_region(self, region):
+        if region == selected_region(self.state):
+            return
+        if region["shape"] == "annulus":
+            self.state["ring"], self.state["region"] = region["geometry"], None
+        else:
+            self.state["ring"], self.state["region"] = None, region
+        self.state["measurements"] = []
+        self.state["linear_measurements"] = {"x": [], "y": []}
+        self._sync_region()
+        self._invalidate()
+        if not region["geometry"]:
+            self.status.setText(HINTS[region["shape"]])
+
+    def _sync_region(self):
+        region = selected_region(self.state)
+        shape = region["shape"] if region else "annulus"
+        with QSignalBlocker(self.shape):
+            self.shape.setCurrentIndex(self.shape.findData(shape))
+        self.region_help.setToolTip(HINTS[shape])
+        self.view.set_region(region)
 
     def settings(self):
         return deepcopy(self.state)
@@ -628,12 +653,16 @@ class AngularMotionPanel(QWidget):
         self._replace(s)
 
     def _replace(self, state):
+        self.transport.pause()
+        self.rate_box.hide()
         self.version += 1
         if self.scan:
             self.scan.cancel.set()
         self.state = state
         self.auto_restore = state["analyzed"]
         self.mode.setCurrentIndex(0)
+        with QSignalBlocker(self.projection):
+            self.projection.setCurrentIndex(self.projection.findData(state["projection"]))
         self.wrap.setChecked(state["repeat"])
         with QSignalBlocker(self.contrast):
             self.contrast.setCurrentIndex(0 if state["stretch"] else 1)
@@ -642,13 +671,13 @@ class AngularMotionPanel(QWidget):
         self.preview_pending = False
         if self.worker:
             self.worker.submit(self.ticket, None, 0)
-        self.view.image = self.view.ring = None
-        self.view.message = (
-            "Opening Cine…" if state["path"] else "Open a Cine to place the sampling ring."
-        )
+        self.view.image = None
+        self._sync_region()
+        self.view.message = "Opening Cine…" if state["path"] else "Open a Cine to select a region."
         self.view.update()
-        self.chart.set_map(None)
-        self.chart.position = state["position"]
+        self._clear_maps()
+        for chart in (self.chart, self.direction_chart):
+            chart.position = state["position"]
         self.status.clear()
         with QSignalBlocker(self.sampling):
             self.sampling.setCurrentIndex(self.sampling.findData(state["sampling"]))
@@ -684,24 +713,9 @@ class AngularMotionPanel(QWidget):
         self.state["position"] = index
         self.view.set_gray(pixels)
         if first_load:
-            if self.state["ring"] is None:
-                dim = min(info.width, info.height)
-                self.state["ring"] = [
-                    (info.width - 1) / 2,
-                    (info.height - 1) / 2,
-                    round(dim * 0.23, 1),
-                    round(dim * 0.4, 1),
-                ]
-            for i, sb in enumerate(self.ring_inputs):
-                upper = [
-                    info.width - 1,
-                    info.height - 1,
-                    hypot(info.width, info.height),
-                    hypot(info.width, info.height),
-                ][i]
-                with QSignalBlocker(sb):
-                    sb.setRange(0, upper)
-            self._sync_ring()
+            if selected_region(self.state) is None:
+                self.state["ring"] = default_region("annulus", info.width, info.height)["geometry"]
+            self._sync_region()
             self._sync_bounds()
         self._sync_frame()
         self._controls()
@@ -717,64 +731,39 @@ class AngularMotionPanel(QWidget):
         if ticket == self.ticket and not self.closing:
             self.preview_pending = False
             self.info = None
+            self.transport.pause()
             self.view.image = None
             self.view.message = message
             self.view.update()
             self.status.setText(message)
             self._controls()
 
-    def _sync_ring(self):
-        self.view.ring = self.state["ring"][:]
-        self.view.update()
-        for sb, value in zip(self.ring_inputs, self.view.ring):
-            with QSignalBlocker(sb):
-                sb.setValue(value)
+    def _inspect_frame(self, index):
+        self.transport.pause()
+        self._seek(index, follow=False)
 
-    def _typed_ring(self, *args):
-        if self.info is None:
-            return
-        ring = [s.value() for s in self.ring_inputs]
-        if ring[2] >= ring[3]:
-            if self.sender() is self.ring_inputs[2]:
-                ring[2] = max(0, ring[3] - 0.1)
-            else:
-                ring[3] = min(hypot(self.info.width, self.info.height), ring[2] + 0.1)
-        self._set_ring(ring)
+    def seek(self, index):
+        self._seek(index, follow=True)
 
-    def _set_ring(self, ring):
-        if self.state["ring"] == ring:
-            return
-        self.state["ring"] = ring[:]
-        self.state["measurements"] = []
-        self._sync_ring()
-        self._invalidate()
-
-    def _native_seek(self, native):
-        if self.info:
-            self.seek(native - self.info.first)
-
-    def seek(self, i):
+    def _seek(self, index, *, follow):
         if self.info is None or self.closing:
             return
-        self.state["position"] = min(self.info.count - 1, max(0, int(i)))
+        self._follow_cursor = follow
+        self.state["position"] = min(self.info.count - 1, max(0, int(index)))
         self._sync_frame()
         self._preview()
 
     def _sync_frame(self):
-        i = self.state["position"]
-        info = self.info
-        with QSignalBlocker(self.slider), QSignalBlocker(self.frame):
-            self.slider.setRange(0, info.count - 1)
-            self.slider.setValue(i)
-            self.frame.setRange(info.first, info.first + info.count - 1)
-            self.frame.setValue(info.first + i)
-        self.chart.position = i
-        if self.chart.result is not None and self.chart.view_domain is not None:
-            seconds = self.chart.sample_time(i)
-            left, right = self.chart.view_domain
-            if seconds is not None and not left <= seconds <= right:
-                self.chart.center_view(seconds, right - left)
-        self.chart.update()
+        index = self.state["position"]
+        self.transport.sync(index, self.info.count, self.info.first)
+        for chart in (self.chart, self.direction_chart):
+            chart.position = index
+            if self._follow_cursor and chart.result is not None and chart.view_domain is not None:
+                seconds = chart.sample_time(index)
+                left, right = chart.view_domain
+                if seconds is not None and not left <= seconds <= right:
+                    chart.center_view(seconds, right - left)
+            chart.update()
 
     def _sync_bounds(self):
         n = self.info.count - 1
@@ -826,13 +815,18 @@ class AngularMotionPanel(QWidget):
         )
         return step, 1 + (last - first + step - 1) // step
 
+    def _clear_maps(self):
+        self.maps = {}
+        self.chart.set_map(None)
+        self.direction_chart.set_map(None)
+
     def _invalidate(self):
         if self.scan:
             self.scan.cancel.set()
         self.version += 1
         self.state["analyzed"] = False
         self.auto_restore = False
-        self.chart.set_map(None)
+        self._clear_maps()
         self._refresh_measurements()
         self.status.clear()
         self._controls()
@@ -857,11 +851,16 @@ class AngularMotionPanel(QWidget):
         step, count = self._sampling_info()
         if not 2 <= count <= MAX_SAMPLES:
             return
+        region = selected_region(self.state)
+        if region is None or not region["geometry"]:
+            return
+        self.transport.pause()
         self.scan = ScanJob(self, self.settings(), self._last(), step)
         self.scan.version = self.version
         self.scan.progress.connect(self._progress)
+        self.scan.building_lines.connect(self._building_lines)
         self.scan.finished.connect(self._scanned)
-        self.status.setText("Reading the selected ring…")
+        self.status.setText("Reading the selected region…")
         self.progress.setRange(0, count)
         self.progress.setValue(0)
         self._controls()
@@ -872,16 +871,25 @@ class AngularMotionPanel(QWidget):
             self.progress.setRange(0, total)
             self.progress.setValue(n)
 
+    def _building_lines(self):
+        if self.sender() is self.scan and not self.scan.cancel.is_set():
+            self.status.setText("Finding streak directions…")
+            self.progress.setRange(0, 0)
+
     def _scanned(self):
         job = self.scan
         self.scan = None
         if not self.closing and job.version == self.version:
             if job.result is not None and not job.cancel.is_set():
                 self.state["analyzed"] = True
-                self.chart.set_map(job.result, self.state["measurements"])
-                self.chart.position = self.state["position"]
+                self.maps = job.result
+                for chart in (self.chart, self.direction_chart):
+                    chart.position = self.state["position"]
+                self.chart.set_maps(self.maps, lines=self._lines())
+                self.direction_chart.set_maps(self.maps, streaks=job.streaks)
+                first_map = next(iter(self.maps.values()))
                 self.status.setText(
-                    f"Analyzed {len(job.result.indices):,} frames · {job.result.time_source}. {job.result.warning}".strip()
+                    f"Analyzed {len(first_map.indices):,} frames · {first_map.time_source}. {first_map.warning}".strip()
                 )
             else:
                 self.status.setText(job.error or "Analysis canceled.")
@@ -891,59 +899,94 @@ class AngularMotionPanel(QWidget):
         if self.auto_restore and self.info and self.isVisible():
             self._preview()
 
-    def _measured(self, pair):
-        self.state["measurements"].append(pair)
+    def _lines(self):
+        return {"rotation": self.state["measurements"], **self.state["linear_measurements"]}
+
+    def _measured(self, axis, pair):
+        lines = self._lines()[axis]
+        lines.append(pair)
         self._refresh_measurements()
-        self.rates.selectRow(self.rates.rowCount() - 1)
-        self.status.setText("Streak measured. Click two more points to measure another streak.")
+        for row in range(self.rates.rowCount()):
+            if self.rates.item(row, 0).data(Qt.UserRole) == (axis, len(lines) - 1):
+                self.rates.selectRow(row)
+                self.status.setText("Streak measured · " + self.rates.item(row, 3).text())
+                break
 
     def _remove_measurement(self):
         row = self.rates.currentRow()
         if row >= 0:
-            index = self.rates.item(row, 0).data(Qt.UserRole)
-            del self.state["measurements"][index]
+            axis, index = self.rates.item(row, 0).data(Qt.UserRole)
+            del self._lines()[axis][index]
             self._refresh_measurements()
 
     def _rate_rows(self):
-        if self.chart.result is None:
-            return
-        for n, (a, b) in enumerate(self.state["measurements"]):
-            ta, tb = self.chart.sample_time(a[0]), self.chart.sample_time(b[0])
-            if ta is None or tb is None or ta == tb:
-                continue
-            rate = measure_rotation(ta, a[1], tb, b[1])
-            direction = "CW" if rate > 0 else "CCW" if rate < 0 else "Still"
-            yield n, a, b, ta, tb, rate, direction
+        for axis in self.maps:
+            for index, (a, b) in enumerate(self._lines()[axis]):
+                ta, tb = self.chart.sample_time(a[0]), self.chart.sample_time(b[0])
+                if ta is None or tb is None or ta == tb:
+                    continue
+                if axis == "rotation":
+                    rate = measure_rotation(ta, a[1], tb, b[1])
+                    signs = ("CCW", "CW")
+                else:
+                    rate = (b[1] - a[1]) / (tb - ta)
+                    signs = ("Left", "Right") if axis == "x" else ("Up", "Down")
+                direction = "Still" if rate == 0 else signs[int(rate > 0)]
+                yield axis, index, a, b, ta, tb, rate, direction
 
     def _refresh_measurements(self):
-        self.chart.lines = self.state["measurements"][:]
-        self.chart.update()
+        lines = self._lines()
+        self.chart.set_lines({a: lines[a] for a in self.maps})
         self.rates.setRowCount(0)
-        for n, _a, _b, ta, tb, rate, direction in self._rate_rows():
+        for axis, index, _a, _b, ta, tb, rate, direction in self._rate_rows():
             row = self.rates.rowCount()
             self.rates.insertRow(row)
-            for col, text in enumerate(
-                (str(n + 1), direction, duration_text(abs(tb - ta)), f"{rate:+.4g} rev/s")
+            label = str(index + 1) if axis == "rotation" else f"{axis.upper()} {index + 1}"
+            unit = "rev/s" if axis == "rotation" else "px/s"
+            for col, value in enumerate(
+                (label, direction, duration_text(abs(tb - ta)), f"{rate:+.4g} {unit}")
             ):
-                item = QTableWidgetItem(text)
-                item.setData(Qt.UserRole, n)
-                item.setForeground(QColor(ACCENTS[n % len(ACCENTS)]))
+                item = QTableWidgetItem(value)
+                item.setData(Qt.UserRole, (axis, index))
+                item.setForeground(QColor(ACCENTS[index % len(ACCENTS)]))
                 self.rates.setItem(row, col, item)
-        self.rate_box.setVisible(self.rates.rowCount() > 0)
-        self.measure_export.setEnabled(self.rates.rowCount() > 0)
+        count = self.rates.rowCount()
+        self.rate_button.setText(f"Measurements ({count})")
+        self.rate_button.setVisible(count > 0)
+        self.measure_export.setEnabled(count > 0)
+        if not count:
+            self.rate_box.hide()
 
     def _controls(self):
         ready = self.info is not None
         running = self.scan is not None or self.export_job is not None
-        for w in (*self.ring_inputs, self.view, self.first, self.last, self.full, self.sampling):
+        for w in (
+            self.shape,
+            self.projection,
+            self.view,
+            self.first,
+            self.last,
+            self.range_button,
+            self.full,
+            self.sampling,
+        ):
             w.setEnabled(ready and not running)
         self.source.setEnabled(not running and self.source.count() > 0)
         self.open_button.setEnabled(not running)
         self.contrast.setEnabled(ready)
-        self.slider.setEnabled(ready)
-        self.frame.setEnabled(ready)
-        mapped = self.chart.result is not None and not running
-        for w in (self.mode, self.wrap, self.fit, self.export, self.chart):
+        self.transport.setEnabled(ready)
+        mapped = bool(self.maps) and not running
+        rotation = self.state["projection"] == "rotation"
+        self.wrap.setVisible(rotation)
+        for w in (
+            self.mode,
+            self.wrap,
+            self.fit,
+            self.direction_fit,
+            self.export,
+            self.chart,
+            self.direction_chart,
+        ):
             w.setEnabled(mapped)
         count = 0
         if ready:
@@ -958,7 +1001,10 @@ class AngularMotionPanel(QWidget):
             self.coverage.setText(label)
         else:
             self.coverage.clear()
-        self.analyze.setEnabled(ready and not running and 2 <= count <= MAX_SAMPLES)
+        region = selected_region(self.state)
+        self.analyze.setEnabled(
+            ready and not running and bool(region and region["geometry"]) and 2 <= count <= MAX_SAMPLES
+        )
         self.cancel.setVisible(running)
         self.progress.setVisible(running)
 
@@ -971,7 +1017,7 @@ class AngularMotionPanel(QWidget):
     def _export(self, kind):
         if self.chart.result is None:
             return
-        png = kind == "png"
+        png = kind in ("png", "direction")
         base = Path(self.state["path"])
         suffix = ".png" if png else ".csv"
         path, _ = QFileDialog.getSaveFileName(
@@ -986,15 +1032,13 @@ class AngularMotionPanel(QWidget):
         if dest.suffix.lower() != suffix:
             dest = Path(str(dest) + suffix)
             if dest.exists():
-                self.status.setText(
-                    "Choose the existing filename with its extension to confirm replacement."
-                )
+                self.status.setText("Choose the existing filename with its extension to confirm replacement.")
                 return
         if dest.resolve() == base.resolve():
             self.status.setText("Choose a separate destination for the export.")
             return
         if kind == "map":
-            self.export_job = MapCSVJob(self, dest, self.chart.result)
+            self.export_job = MapCSVJob(self, dest, self.maps)
             self.export_job.progress.connect(self._progress)
             self.export_job.finished.connect(self._export_done)
             self.progress.setValue(0)
@@ -1015,30 +1059,45 @@ class AngularMotionPanel(QWidget):
                 tmp = Path(f.name)
                 if not png:
                     writer = csv.writer(f)
-                    writer.writerow(
-                        [
-                            "streak",
-                            "first_native_frame",
-                            "first_angle_deg",
-                            "second_native_frame",
-                            "second_angle_deg",
-                            "delta_time_s",
-                            "apparent_clockwise_rev_per_s",
-                        ]
-                    )
-                    for n, a, b, ta, tb, rate, _ in self._rate_rows():
+                    rotation = self.state["projection"] == "rotation"
+                    if rotation:
                         writer.writerow(
                             [
-                                n + 1,
-                                a[0] + self.info.first,
-                                a[1],
-                                b[0] + self.info.first,
-                                b[1],
-                                tb - ta,
-                                rate,
+                                "streak",
+                                "first_native_frame",
+                                "first_angle_deg",
+                                "second_native_frame",
+                                "second_angle_deg",
+                                "delta_time_s",
+                                "apparent_clockwise_rev_per_s",
                             ]
                         )
-            if png and not self.chart.grab().save(str(tmp), "PNG"):
+                    else:
+                        writer.writerow(
+                            [
+                                "axis",
+                                "streak",
+                                "first_native_frame",
+                                "first_pixel",
+                                "second_native_frame",
+                                "second_pixel",
+                                "delta_time_s",
+                                "signed_px_per_s",
+                            ]
+                        )
+                    for axis, index, a, b, ta, tb, rate, _ in self._rate_rows():
+                        values = [
+                            index + 1,
+                            a[0] + self.info.first,
+                            a[1],
+                            b[0] + self.info.first,
+                            b[1],
+                            tb - ta,
+                            rate,
+                        ]
+                        writer.writerow(values if rotation else [axis, *values])
+            chart = self.direction_chart if kind == "direction" else self.chart
+            if png and not chart.grab().save(str(tmp), "PNG"):
                 raise OSError("Could not write the chart image.")
             os.replace(tmp, dest)
             self.status.setText(f"Saved {dest.name}")
@@ -1067,9 +1126,10 @@ class AngularMotionPanel(QWidget):
         )
 
     def pause(self):
-        """The workspace shows still frames and has no playback timer."""
+        self.transport.pause()
 
     def shutdown(self):
+        self.transport.pause()
         self.closing = True
         self.version += 1
         self.preview_pending = False

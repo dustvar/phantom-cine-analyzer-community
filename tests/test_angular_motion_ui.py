@@ -57,8 +57,7 @@ class AngularWidgetTests(unittest.TestCase):
         p.close()
 
     def _analyze(self):
-        for spin, v in zip(self.panel.ring_inputs, self.ring):
-            spin.setValue(v)
+        self.panel._set_region({"shape": "annulus", "geometry": list(self.ring)})
         QTest.mouseClick(self.panel.analyze, Qt.LeftButton)
         self._wait(lambda: self.panel.chart.result is not None)
 
@@ -167,6 +166,56 @@ class AngularWidgetTests(unittest.TestCase):
         self.assertEqual(p.state["ring"][:3], self.ring[:3])
         QTest.mouseClick(p.view, Qt.LeftButton, pos=viewport(56, 47))
         np.testing.assert_allclose(p.state["ring"][:2], [56, 47], atol=0.5)
+
+    def test_xy_maps_independent_navigation_measurements_and_export(self):
+        p = self.panel
+        p.shape.setCurrentIndex(p.shape.findData("rectangle"))
+        p.projection.setCurrentIndex(p.projection.findData("xy"))
+        QTest.mouseClick(p.analyze, Qt.LeftButton)
+        self._wait(lambda: bool(p.maps))
+        self.assertEqual(tuple(p.chart.maps), ("x", "y"))
+        self.assertEqual(tuple(p.direction_chart.maps), ("x", "y"))
+        self.assertTrue(p.timeline.isVisible() and p.direction_timeline.isVisible())
+        self.assertFalse(p.wrap.isVisible())
+        p.direction_chart.zoom_at(.2, .35)
+        lower_domain = p.direction_chart._domain()
+        p.chart.zoom_at(.9, .5)
+        upper_domain = p.chart._domain()
+        p.chart.seekFrame.emit(8)
+        self._wait(lambda: not p.preview_pending)
+        self.assertEqual(p.direction_chart._domain(), lower_domain)
+        p.direction_chart.seekFrame.emit(2)
+        self._wait(lambda: not p.preview_pending)
+        self.assertEqual(p.chart._domain(), upper_domain)
+        self.assertEqual(p.frame.value(), p.info.first + 2)
+        p.chart.reset_zoom()
+        p.mode.setCurrentIndex(p.mode.findData("measure"))
+        for axis in ("y", "x"):
+            for frame, pixel in ((1, 50), (7, 55)):
+                pt = p.chart.screen_point(frame, pixel, axis).toPoint()
+                QTest.mouseClick(p.chart, Qt.LeftButton, pos=pt)
+        self.assertEqual(p.rates.rowCount(), 2)
+        self.assertIn("px/s", p.rates.item(0,3).text())
+        self.assertEqual(p.rates.item(0, 1).text(), "Right")
+        self.assertEqual(p.rates.item(1, 1).text(), "Down")
+        saved = p.settings()
+        for kind, suffix in (("direction", "png"), ("map", "csv")):
+            dest = self.folder / f"xy-{kind}.{suffix}"
+            with patch.object(QFileDialog, "getSaveFileName", return_value=(str(dest), "")):
+                p._export(kind)
+            self._wait(lambda: not p.busy())
+            if kind == "direction":
+                self.assertTrue(dest.read_bytes().startswith(b"\x89PNG"))
+            else:
+                headings = dest.read_text().splitlines()[0]
+                self.assertIn("_x_px", headings)
+                self.assertIn("_y_px", headings)
+        p.apply_settings(saved)
+        self._wait(lambda: bool(p.maps))
+        self.assertEqual(p.settings(), saved)
+        p.shape.setCurrentIndex(p.shape.findData("freehand"))
+        self.assertFalse(p.analyze.isEnabled())
+        self.assertFalse(p.maps)
 
     def test_chart_gaps_are_neither_drawn_nor_clickable(self):
         self._analyze()

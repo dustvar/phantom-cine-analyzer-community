@@ -230,7 +230,8 @@ def resolve_media(payload,job_path,relink=None):
 
 def validate_angular_sources(payload):
     """Verify source-relative selections before replacing the current workspace."""
-    from angular_motion_ui import validate_angular_settings
+    from angular_motion import validate_region
+    from angular_motion_ui import selected_region, validate_angular_settings
     from cine_metadata import read_metadata
     active = validate_angular_settings(payload.get('angular_motion', {}))
     others = [validate_angular_settings(s) for s in payload.get('angular_motion_sources', [])]
@@ -238,7 +239,7 @@ def validate_angular_sources(payload):
     for state in [active, *others]:
         path = state['path']
         if not path:
-            if state['ring'] or state['measurements']:
+            if selected_region(state) or state['measurements'] or any(state['linear_measurements'].values()):
                 raise ValueError('Saved angular selections need source footage.')
             continue
         if path in seen:
@@ -248,15 +249,16 @@ def validate_angular_sources(payload):
         last = state['last'] if state['last'] is not None else md.ImageCount - 1
         if max(state['position'], state['first'], last) >= md.ImageCount:
             raise ValueError('Saved angular frame is outside the Cine.')
-        if state['ring']:
-            x, y, _, outer = state['ring']
-            if not (0 <= x < md.ImWidth and 0 <= y < md.ImHeight):
-                raise ValueError('Saved ring center is outside the Cine.')
-            if outer > math.hypot(md.ImWidth, md.ImHeight):
-                raise ValueError('Saved ring is larger than the Cine diagonal.')
-        for line in state['measurements']:
-            if any(point[0] >= md.ImageCount for point in line):
-                raise ValueError('Saved angular measurement is outside the Cine.')
+        region = selected_region(state)
+        if region:
+            validate_region(region, md.ImWidth, md.ImHeight)
+        for axis, lines in dict(rotation=state['measurements'], **state['linear_measurements']).items():
+            for line in lines:
+                for frame, coordinate in line:
+                    if frame >= md.ImageCount:
+                        raise ValueError('Saved streak measurement is outside the Cine.')
+                    if axis in ('x', 'y') and coordinate > (md.ImWidth if axis == 'x' else md.ImHeight):
+                        raise ValueError('Saved pixel coordinate is outside the Cine.')
     payload['angular_motion'] = active
     payload['angular_motion_sources'] = others
 

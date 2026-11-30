@@ -591,3 +591,11 @@ Camera Control 1.14.21
 - Replace the Colorize workspace with an angle-and-time chart of image brightness
   sampled around an adjustable ring. Measure apparent angular motion along a
   visible trail and compare different portions of a recording.
+
+1.15.11 Beta — Brightness and direction views
+- Choose an annulus, circle, rectangle, square or freehand region on the video.
+  Inspect rotation, horizontal motion, vertical motion or both image axes.
+- Stack the brightness chart and slope-colored streak chart beside the source
+  video. Each chart has an independent time navigator.
+- Add native frame seeking, single-frame steps, forward and reverse playback,
+  variable playback rate, and 4× shuttle to the source column.

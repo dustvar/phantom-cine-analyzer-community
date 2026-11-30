@@ -108,7 +108,7 @@ NAVIGATION = (
     ('Workspace', (
         ('camera_control_tool','Camera Control','camera','Connect a Phantom and monitor live footage'),
         ('viewer_tool','Viewer','viewer','Play, trim, grade and export Cines'),
-        ('angular_motion_tool','Angular Motion','angular_motion','Plot brightness around a ring and measure apparent rotation'))),
+        ('angular_motion_tool','Angular Motion','angular_motion','Inspect brightness and direction over time by angle, X or Y'))),
     ('Setup', (
         ('scale_tool','Calibrate','scale','Set the physical scale from two image points before measuring'),)),
     ('Analysis', (

@@ -6,6 +6,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from motion_streaks import NEGATIVE, STILL, POSITIVE, MIXED, streak_raster
+
 
 ACCENTS = ("#75f1dc", "#7dcaff", "#f1aaff", "#addc78", "#ffc365")
 DARK = QColor("#12151b")
@@ -22,6 +24,7 @@ def duration_text(seconds):
 class AngularChart(QWidget):
     seekFrame = Signal(int)
     measured = Signal(object)
+    measuredAxis = Signal(str, object)
     detailRequested = Signal(int, int)
     viewportChanged = Signal()
 
@@ -29,7 +32,7 @@ class AngularChart(QWidget):
         super().__init__(parent)
         self.setAccessibleName("Angle–time brightness chart")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.setMinimumSize(250, 185)
+        self.setMinimumSize(160, 100)
         self.setMouseTracking(True)
         self.result = None
         self.image = None
@@ -40,7 +43,10 @@ class AngularChart(QWidget):
         self.mode = "seek"
         self.double_angle = False
         self.position = 0
-        self.lines = []
+        self.maps = {}
+        self.channel_lines = {}
+        self.levels = {}
+        self.first_axis = None
         self.first_point = self.pointer = None
         self.view_domain = None
         self.gaps = np.empty((0, 2))
@@ -50,12 +56,32 @@ class AngularChart(QWidget):
         )
 
     def set_map(self, result, lines=()):
-        self.result = result
-        self.lines = list(lines)
+        self.set_maps({result.axis: result} if result is not None else {}, lines)
+
+    @property
+    def lines(self):
+        return self.channel_lines.get(next(iter(self.maps), "rotation"), [])
+
+    @lines.setter
+    def lines(self, value):
+        self.channel_lines[next(iter(self.maps), "rotation")] = list(value)
+
+    def set_lines(self, lines):
+        if isinstance(lines, dict):
+            self.channel_lines = {axis: list(pairs) for axis, pairs in lines.items()}
+        else:
+            self.channel_lines = {next(iter(self.maps), "rotation"): list(lines or ())}
+        self.update()
+
+    def set_maps(self, maps, lines=None):
+        self.maps = dict(maps or {})
+        result = self.result = next(iter(self.maps.values()), None)
+        self.set_lines(lines)
         self.cached_width = self.image = None
-        self.first_point = self.pointer = None
+        self.first_point = self.pointer = self.first_axis = None
         self.view_domain = None
         self.gaps = np.empty((0, 2))
+        self.levels = {}
         if result is not None:
             if len(result.indices) > 2:
                 strides = np.diff(result.indices)
@@ -66,19 +92,19 @@ class AngularChart(QWidget):
                 self.gaps = np.column_stack(
                     (result.times[:-1][abnormal] + radius, result.times[1:][abnormal] - radius)
                 )
-            # Limit percentile work even for a 32,000-frame dense chart. Use a
-            # common intensity range across the entire map so frames are comparable.
-            rows = result.intensity[:: max(1, len(result.indices) // 1024)]
-            finite = rows[np.isfinite(rows)]
-            if finite.size:
-                self.low, self.high = np.percentile(finite, (0.8, 99.5))
-                if self.high <= self.low:
-                    self.low, self.high = float(finite.min()), float(finite.max())
-            else:
-                self.low = self.high = 0.0
+            for axis, channel in self.maps.items():
+                rows = channel.intensity[:: max(1, len(channel.indices) // 1024)]
+                finite = rows[np.isfinite(rows)]
+                low = high = 0.0
+                if finite.size:
+                    low, high = np.percentile(finite, (0.8, 99.5))
+                    if high <= low:
+                        low, high = finite.min(), finite.max()
+                self.levels[axis] = float(low), float(high)
             if len(result.indices) > 1200:
-                if self.lines:
-                    endpoints = [pt[0] for pair in self.lines for pt in pair]
+                pairs = [pair for group in self.channel_lines.values() for pair in group]
+                if pairs:
+                    endpoints = [pt[0] for pair in pairs for pt in pair]
                     endpoints = np.clip(endpoints, result.indices[0], result.indices[-1])
                     a, b = np.interp([min(endpoints), max(endpoints)], result.indices, result.times)
                     center = (a + b) / 2
@@ -91,7 +117,25 @@ class AngularChart(QWidget):
         self.update()
 
     def plot_rect(self):
-        return QRectF(55, 29, max(1, self.width() - 70), max(1, self.height() - 83))
+        return QRectF(54, 23, max(1, self.width() - 65), max(1, self.height() - 62))
+
+    def lane_rect(self, axis):
+        rect = self.plot_rect()
+        n = max(1, len(self.maps))
+        i = list(self.maps).index(axis)
+        return QRectF(rect.left(), rect.top() + i * rect.height() / n, rect.width(), rect.height() / n)
+
+    def _axis_at(self, y):
+        rect = self.plot_rect()
+        i = int(np.clip((y - rect.top()) / rect.height() * len(self.maps), 0, len(self.maps) - 1))
+        return list(self.maps)[i]
+
+    def _limits(self, axis):
+        if axis == "rotation":
+            return (0.0, 720.0 if self.double_angle else 360.0)
+        coords = self.maps[axis].coordinates
+        spacing = coords[1] - coords[0] if len(coords) > 1 else 1.0
+        return float(coords[0] - spacing / 2), float(coords[-1] + spacing / 2)
 
     def set_mode(self, mode):
         self.mode = mode
@@ -154,7 +198,8 @@ class AngularChart(QWidget):
             return
         delta = event.angleDelta().y() or event.pixelDelta().y()
         self.zoom_at(
-            (event.position().x() - rect.left()) / rect.width(), 0.8 ** np.clip(delta / 120.0, -5.0, 5.0)
+            (event.position().x() - rect.left()) / rect.width(),
+            0.8 ** np.clip(delta / 120.0, -5.0, 5.0),
         )
         event.accept()
 
@@ -172,9 +217,11 @@ class AngularChart(QWidget):
         i = int(np.clip(np.searchsorted(times, seconds), 0, len(times) - 1))
         if i and abs(seconds - times[i - 1]) < abs(seconds - times[i]):
             i -= 1
-        maximum = 720 if self.double_angle else 360
-        angle = float(np.clip((rect.bottom() - y) / rect.height() * maximum, 0, maximum))
-        return int(self.result.indices[i]), round(angle, 3)
+        axis = self._axis_at(y)
+        lane = self.lane_rect(axis)
+        low, high = self._limits(axis)
+        coordinate = low + np.clip((lane.bottom() - y) / lane.height(), 0, 1) * (high - low)
+        return int(self.result.indices[i]), round(float(coordinate), 3)
 
     def sample_time(self, frame):
         indices = self.result.indices
@@ -182,26 +229,43 @@ class AngularChart(QWidget):
             return None
         return float(np.interp(frame, indices, self.result.times))
 
-    def screen_point(self, frame, angle):
+    def screen_point(self, frame, angle, axis=None):
         seconds = self.sample_time(frame)
         if seconds is None:
             return None
         start, end = self._domain()
-        rect = self.plot_rect()
+        axis = axis or next(iter(self.maps))
+        rect = self.lane_rect(axis)
+        low, high = self._limits(axis)
         return QPointF(
             rect.left() + (seconds - start) / max(end - start, 1e-15) * rect.width(),
-            rect.bottom() - angle / (720 if self.double_angle else 360) * rect.height(),
+            rect.bottom() - (angle - low) / (high - low) * rect.height(),
         )
 
     def _raster(self, width):
-        if self.cached_width == width:
-            return
-        self.image = self.raster_for_domain(width, *self._domain())
-        self.cached_width = width
+        key = (width, round(self.plot_rect().height()))
+        if self.cached_width != key:
+            self.image = self.raster_for_domain(width, *self._domain(), height=key[1])
+            self.cached_width = key
 
-    def raster_for_domain(self, width, lo, hi):
-        data = self.result.intensity
-        times = self.result.times
+    def raster_for_domain(self, width, lo, hi, height=None):
+        height = max(2, int(height or self.plot_rect().height()))
+        lane_height = max(1, height // len(self.maps))
+        images = [self.channel_image(axis, width, lo, hi, lane_height) for axis in self.maps]
+        if len(images) == 1:
+            return images[0]
+        full = QImage(width, height, QImage.Format_RGB32)
+        full.fill(DARK)
+        painter = QPainter(full)
+        for i, img in enumerate(images):
+            painter.drawImage(QRectF(0, i * height / len(images), width, height / len(images)), img)
+        painter.end()
+        return full
+
+    def channel_image(self, axis, width, lo, hi, height):
+        channel = self.maps[axis]
+        data, times = channel.intensity, channel.times
+        low, high = self.levels[axis]
         edges = np.linspace(lo, hi, width + 1)
         centers = (edges[:-1] + edges[1:]) * 0.5
         # Assign nearest frames to sparse screen columns. For dense maps show the
@@ -220,9 +284,7 @@ class AngularChart(QWidget):
             missing = (gap >= 0) & (centers < self.gaps[gap, 1]) & (np.diff(cut) == 0)
             rows[missing] = np.nan
         valid = np.isfinite(rows)
-        scaled = (np.nan_to_num(rows, nan=self.low) - self.low) * (
-            255.0 / max(1e-12, self.high - self.low)
-        )
+        scaled = (np.nan_to_num(rows, nan=low) - low) * (255.0 / max(1e-12, high - low))
         rgb = self.log_lut[np.clip(scaled, 0, 255).astype(np.uint8)]
         rgb[~valid] = (47, 55, 68)
         rgb = np.ascontiguousarray(rgb.transpose(1, 0, 2)[::-1])
@@ -238,7 +300,7 @@ class AngularChart(QWidget):
         rect = self.plot_rect()
         self._raster(max(1, min(2400, round(rect.width()))))
         painter.setRenderHint(QPainter.SmoothPixmapTransform, False)
-        if self.double_angle:
+        if self.double_angle and "rotation" in self.maps:
             half = rect.height() / 2
             painter.drawImage(QRectF(rect.x(), rect.y(), rect.width(), half), self.image)
             painter.drawImage(QRectF(rect.x(), rect.y() + half, rect.width(), half), self.image)
@@ -256,35 +318,27 @@ class AngularChart(QWidget):
         else:
             factor, unit = 1, "s"
         # A local time origin gives readable labels on tiny excerpts late in a recording.
-        painter.setPen(QColor("#bac0ce"))
-        painter.drawText(
-            QRectF(rect.left(), 2, rect.width(), 23),
-            Qt.AlignLeft | Qt.AlignVCenter,
-            "Angle (°) · clockwise ↗",
-        )
-        gradient = QLinearGradient(rect.right() - 70, 0, rect.right(), 0)
-        for i in range(0, 256, 17):
-            gradient.setColorAt(i / 255.0, QColor(*map(int, self.log_lut[i])))
-        legend = "Brightness  low → high"
-        label_width = painter.fontMetrics().horizontalAdvance(legend)
-        title_width = painter.fontMetrics().horizontalAdvance("Angle (°) · clockwise ↗")
-        if rect.width() >= label_width + title_width + 92:
-            painter.drawText(
-                QRectF(rect.right() - 80 - label_width, 2, label_width + 2, 23),
-                Qt.AlignRight | Qt.AlignVCenter,
-                legend,
-            )
-        if rect.width() >= title_width + 78:
-            painter.fillRect(QRectF(rect.right() - 70, 10, 70, 7), gradient)
-        max_angle = 720 if self.double_angle else 360
-        for angle in range(0, max_angle + 1, max_angle // 4):
-            y = rect.bottom() - rect.height() * angle / max_angle
-            painter.setPen(QPen(QColor(220, 225, 237, 40), 1, Qt.DotLine))
-            painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
-            painter.setPen(QColor("#bac0ce"))
-            painter.drawText(
-                QRectF(1, y - 8, rect.left() - 8, 16), Qt.AlignRight | Qt.AlignVCenter, str(angle)
-            )
+        self.paint_header(painter, rect)
+        for axis in self.maps:
+            lane = self.lane_rect(axis)
+            low, high = self._limits(axis)
+            ticks = 5 if lane.height() >= 118 else 3 if lane.height() >= 50 else 2
+            for tick in range(ticks):
+                fraction = tick / (ticks - 1)
+                y = lane.bottom() - fraction * lane.height()
+                painter.setPen(QPen(QColor(220, 225, 237, 40), 1, Qt.DotLine))
+                painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
+                value = low + fraction * (high - low)
+                if len(self.maps) > 1:
+                    label = f"{axis.upper()} {value:.0f}" if tick == ticks - 1 else f"{value:.0f}"
+                    # Separate the two lane labels at their shared boundary.
+                    label_y = np.clip(y, lane.top() + 7, lane.bottom() - 7)
+                else:
+                    label, label_y = f"{value:.4g}", y
+                painter.setPen(QColor("#bac0ce"))
+                painter.drawText(
+                    QRectF(0, label_y - 7, rect.left() - 6, 14), Qt.AlignRight | Qt.AlignVCenter, label
+                )
         nticks = 5 if rect.width() > 400 else 3
         for i in range(nticks):
             ratio = i / (nticks - 1)
@@ -298,9 +352,9 @@ class AngularChart(QWidget):
             painter.drawText(QRectF(left, rect.bottom() + 4, width, 17), Qt.AlignCenter, label)
         origin = f"  ·  start at {duration_text(start)}" if start else ""
         painter.drawText(
-            QRectF(0, rect.bottom() + 24, self.width(), 20),
+            QRectF(0, rect.bottom() + 19, self.width(), 16),
             Qt.AlignCenter,
-            f"Capture time from range start ({unit}){origin}",
+            f"Time in view ({unit}){origin}",
         )
         painter.save()
         painter.setClipRect(rect.adjusted(-1, -1, 1, 1))
@@ -309,8 +363,13 @@ class AngularChart(QWidget):
             painter.setPen(QPen(QColor("#92ecc0"), 1))
             painter.drawLine(QPointF(current.x(), rect.top()), QPointF(current.x(), rect.bottom()))
         painter.setRenderHint(QPainter.Antialiasing, True)
-        for i, (a, b) in enumerate(self.lines):
-            pa, pb = self.screen_point(*a), self.screen_point(*b)
+        rows = (
+            (axis, i, a, b)
+            for axis in self.maps
+            for i, (a, b) in enumerate(self.channel_lines.get(axis, ()))
+        )
+        for axis, i, a, b in rows:
+            pa, pb = self.screen_point(*a, axis), self.screen_point(*b, axis)
             if pa is not None and pb is not None:
                 painter.setPen(QPen(QColor("#171a21"), 4))
                 painter.drawLine(pa, pb)
@@ -319,8 +378,8 @@ class AngularChart(QWidget):
                 painter.drawEllipse(pa, 3, 3)
                 painter.drawEllipse(pb, 3, 3)
         if self.first_point:
-            a = self.screen_point(*self.first_point)
-            b = self.screen_point(*self.pointer) if self.pointer else a
+            a = self.screen_point(*self.first_point, self.first_axis)
+            b = self.screen_point(*self.pointer, self.first_axis) if self.pointer else a
             if a and b and self.mode == "detail":
                 painter.fillRect(
                     QRectF(min(a.x(), b.x()), rect.top(), abs(b.x() - a.x()), rect.height()),
@@ -346,8 +405,14 @@ class AngularChart(QWidget):
             self.seekFrame.emit(p[0])
         elif self.first_point is None:
             self.first_point = p
+            self.first_axis = self._axis_at(event.position().y())
         elif self.mode == "measure" and self.first_point[0] != p[0]:
-            self.measured.emit([list(self.first_point), list(p)])
+            if self._axis_at(event.position().y()) != self.first_axis:
+                self.setToolTip("Finish the measurement in the same axis lane.")
+                return
+            pair = [list(self.first_point), list(p)]
+            self.measuredAxis.emit(self.first_axis, pair)
+            self.measured.emit(pair)
             self.first_point = None
         self.update()
 
@@ -362,15 +427,55 @@ class AngularChart(QWidget):
             self.setToolTip("Gap in recorded timestamps")
             return
         frame, angle = point
-        row = np.searchsorted(self.result.indices, frame)
-        column = min(
-            int((angle % 360) / 360 * len(self.result.angle_degrees)), len(self.result.angle_degrees) - 1
-        )
-        value = self.result.intensity[row, column]
+        axis = self._axis_at(event.position().y())
+        if self.mode == "measure" and self.first_point is not None and axis != self.first_axis:
+            self.pointer = None
+            self.setToolTip("Finish the measurement in the same axis lane.")
+            return
+        self.setToolTip(self.reading(axis, frame, angle))
+
+    def reading(self, axis, frame, coord):
+        channel = self.maps[axis]
+        row = int(np.searchsorted(channel.indices, frame))
+        rawcoord = coord % 360 if axis == "rotation" else coord
+        col = int(np.abs(channel.coordinates - rawcoord).argmin())
+        value = channel.intensity[row, col]
         reading = f"{value:.4g}" if np.isfinite(value) else "unavailable"
-        self.setToolTip(
-            f"Frame {frame + self.result.first_native:,} · {duration_text(self.result.times[row])} · {angle:.1f}° · brightness {reading}"
+        unit = "°" if axis == "rotation" else " px"
+        return f"Frame {frame + channel.first_native:,} · {duration_text(channel.times[row])} · {coord:.1f}{unit} · brightness {reading}"
+
+    def paint_header(self, painter, rect):
+        title = {"rotation": "Angle (°) · clockwise ↗", "x": "X (px) · right +", "y": "Y (px) · down +"}
+        axes = "X / Y (px)" if len(self.maps) > 1 else title[next(iter(self.maps))]
+        legend = "Brightness   low → high"
+        self._header(
+            painter,
+            rect,
+            axes,
+            legend,
+            [(i / 255.0, QColor(*map(int, self.log_lut[i]))) for i in range(0, 256, 17)],
         )
+
+    def _header(self, painter, rect, title, legend, stops):
+        metrics = painter.fontMetrics()
+        title_width = metrics.horizontalAdvance(title)
+        label_width = metrics.horizontalAdvance(legend)
+        painter.setPen(QColor("#d5d8e2"))
+        painter.drawText(
+            QRectF(rect.left(), 0, rect.width(), 21), Qt.AlignLeft | Qt.AlignVCenter, title
+        )
+        bar = min(75, max(27, int(rect.width() * 0.14)))
+        if rect.width() >= title_width + label_width + bar + 14:
+            painter.drawText(
+                QRectF(rect.right() - bar - label_width - 8, 0, label_width + 2, 21),
+                Qt.AlignRight | Qt.AlignVCenter,
+                legend,
+            )
+        if rect.width() >= title_width + bar + 7:
+            gradient = QLinearGradient(rect.right() - bar, 0, rect.right(), 0)
+            for pos, color in stops:
+                gradient.setColorAt(pos, color)
+            painter.fillRect(QRectF(rect.right() - bar, 8, bar, 6), gradient)
 
     def mouseReleaseEvent(self, event):
         if (
@@ -389,3 +494,153 @@ class AngularChart(QWidget):
             if high > low:
                 self.detailRequested.emit(low, high)
             self.update()
+
+
+class DirectionChart(AngularChart):
+    """Same captured-time coordinate system with an independent visible interval."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.streaks = {}
+        self.scale = 0.0
+        self.setAccessibleName("Streak direction chart")
+        self._empty_text = "Analyze a frame range to see streak directions."
+        self.legend_hint = (
+            "Cyan is negative and orange is positive. Deeper color means faster apparent motion. "
+            "Gray marks near-zero motion. Violet marks opposing lines in the same display pixel. "
+            "Dark areas have no clear streak."
+        )
+        self.setToolTip(self.legend_hint)
+
+    def mouseMoveEvent(self, event):
+        if not self.plot_rect().contains(event.position()):
+            self.setToolTip(self.legend_hint)
+            return
+        super().mouseMoveEvent(event)
+
+    def set_maps(self, maps, streaks=None):
+        self.streaks = dict(streaks or {})
+        self.scale = max((s.scale for s in self.streaks.values()), default=0.0)
+        super().set_maps(maps)
+        # Begin with the full recording here and the detail view above.
+        self.reset_zoom()
+
+    def channel_image(self, axis, width, lo, hi, height):
+        channel = self.maps[axis]
+        rgb = streak_raster(channel, self.streaks.get(axis), width, height, lo, hi, self.scale)
+        if len(self.gaps):
+            centers = lo + (np.arange(width) + 0.5) * (hi - lo) / width
+            gap = np.searchsorted(self.gaps[:, 0], centers, side="right") - 1
+            missing = (gap >= 0) & (centers < self.gaps[gap, 1])
+            rgb[:, missing] = (47, 55, 68)
+        return QImage(rgb.data, width, height, rgb.strides[0], QImage.Format_RGB888).copy()
+
+    def paint_header(self, painter, rect):
+        axis = next(iter(self.maps))
+        if len(self.maps) > 1:
+            neg, pos = "Left / up", "Right / down"
+        else:
+            neg, pos = {"rotation": ("CCW", "CW"), "x": ("Left", "Right"), "y": ("Up", "Down")}[axis]
+        painter.setPen(QColor("#d5d8e2"))
+        title = (
+            "X / Y (px)"
+            if len(self.maps) > 1
+            else {"rotation": "Angle (°)", "x": "X (px)", "y": "Y (px)"}[axis]
+        )
+        painter.drawText(
+            QRectF(rect.left(), 0, rect.width(), 21), Qt.AlignLeft | Qt.AlignVCenter, title
+        )
+        fm = painter.fontMetrics()
+        nw, pw = fm.horizontalAdvance(neg), fm.horizontalAdvance(pos)
+        room = rect.width() - fm.horizontalAdvance(title) - nw - pw - 18
+        if room < 25:
+            return
+        bar = min(75.0, room)
+        end = rect.right() - pw - 5
+        gradient = QLinearGradient(end - bar, 0, end, 0)
+        for frac, color in ((0, NEGATIVE), (0.5, STILL), (1, POSITIVE)):
+            gradient.setColorAt(frac, QColor(*map(int, color)))
+        painter.fillRect(QRectF(end - bar, 8, bar, 6), gradient)
+        painter.setPen(QColor(*map(int, NEGATIVE)))
+        painter.drawText(
+            QRectF(end - bar - nw - 6, 0, nw + 2, 21), Qt.AlignRight | Qt.AlignVCenter, neg
+        )
+        painter.setPen(QColor(*map(int, POSITIVE)))
+        painter.drawText(QRectF(end + 4, 0, pw + 2, 21), Qt.AlignRight | Qt.AlignVCenter, pos)
+        unit = "rev/s" if axis == "rotation" else "px/s"
+        limit = f"±{self.scale:.3g} {unit}" if self.scale else ""
+        if room - bar > fm.horizontalAdvance(limit) + 15:
+            painter.setPen(QColor("#9fa6b4"))
+            painter.drawText(
+                QRectF(
+                    end - bar - nw - 14 - fm.horizontalAdvance(limit),
+                    0,
+                    fm.horizontalAdvance(limit) + 2,
+                    21,
+                ),
+                Qt.AlignCenter,
+                limit,
+            )
+
+        x = rect.left() + fm.horizontalAdvance(title) + 17
+        key_end = end - bar - nw - 24 - fm.horizontalAdvance(limit)
+        for label, color in (
+            ("Near zero", QColor(*map(int, STILL))),
+            ("Opposing", QColor(*map(int, MIXED))),
+            ("No trace", QColor("#5c606b")),
+        ):
+            label_width = fm.horizontalAdvance(label)
+            if x + label_width + 11 > key_end:
+                break
+            painter.setPen(QPen(color, 1))
+            if label == "No trace":
+                painter.fillRect(QRectF(x, 7, 6, 6), DARK)
+                painter.drawRect(QRectF(x, 7, 6, 6))
+            else:
+                painter.fillRect(QRectF(x, 7, 6, 6), color)
+            painter.setPen(QColor("#bac0ce"))
+            painter.drawText(
+                QRectF(x + 10, 0, label_width + 1, 21), Qt.AlignLeft | Qt.AlignVCenter, label
+            )
+            x += label_width + 22
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.result is not None and not any(len(s.rows) for s in self.streaks.values()):
+            painter = QPainter(self)
+            painter.setPen(QColor("#c6c9d4"))
+            painter.drawText(self.plot_rect(), Qt.AlignCenter, "No coherent brightness streaks")
+
+    def reading(self, axis, frame, coord):
+        track = self.streaks.get(axis)
+        channel = self.maps[axis]
+        row = int(np.searchsorted(channel.indices, frame))
+        label = f"Frame {frame + channel.first_native:,} · {duration_text(channel.times[row])}"
+        if track is not None and len(track.rows):
+            a, b = np.searchsorted(track.rows, [max(0, row - 1), row + 1])
+            if b > a:
+                centers = track.starts[a:b].copy()
+                past = track.rows[a:b] < row
+                centers[past] += track.deltas[a:b][past]
+                if axis == "rotation":
+                    bins = channel.intensity.shape[1]
+                    distance = abs((centers + 0.5 - coord * bins / 360 + bins / 2) % bins - bins / 2)
+                else:
+                    spacing = (
+                        channel.coordinates[1] - channel.coordinates[0]
+                        if len(channel.coordinates) > 1
+                        else 1.0
+                    )
+                    distance = abs(centers - (coord - channel.coordinates[0]) / spacing)
+                best = int(distance.argmin())
+                if distance[best] <= max(
+                    1.25, 3.5 * channel.intensity.shape[1] / self.lane_rect(axis).height()
+                ):
+                    speed = track.rates[a + best]
+                    name = {"rotation": ("CCW", "CW"), "x": ("left", "right"), "y": ("up", "down")}[
+                        axis
+                    ]
+                    direction = name[0] if speed < 0 else name[1] if speed > 0 else "still"
+                    unit = "rev/s" if axis == "rotation" else "px/s"
+                    return f"{label} · {direction} · apparent slope {speed:+.3g} {unit}"
+        return label + " · No clear streak here"

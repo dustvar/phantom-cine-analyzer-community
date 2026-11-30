@@ -180,7 +180,7 @@ class WorkspaceJobUITests(unittest.TestCase):
         job = self.root / 'invalid.pcajob'
         save_job(job, state)
         handler = self.w.vm.cine_handler
-        with self.assertRaisesRegex(ValueError, 'ring center'):
+        with self.assertRaisesRegex(ValueError, 'outside the Cine'):
             self.w.open_job_path(job)
         self.assertIs(self.w.vm.cine_handler, handler)
 

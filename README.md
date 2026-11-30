@@ -10,13 +10,14 @@ keys, or private build credentials are included in this repository.
 
 ## What changed
 
-- **Angular Motion (1.15.10 beta).** Place a ring over a circular feature in a Cine.
-  The chart shows brightness around that ring over capture time. Follow individual
-  trails to compare the apparent angular motion of visible features. Use an
-  overview for long recordings. In a shorter interval, select **Every frame**
-  to inspect fast motion that a sampled overview can miss. Click a streak to
-  see its source frame. Export the visible chart as PNG or the sampled
-  brightness values as CSV. Angular Motion takes the place of Colorize.
+- **Angular Motion (1.15.11 beta).** Select an annulus, circle, square, rectangle,
+  or freehand region on the source image. Inspect brightness by angle, horizontal
+  position, vertical position, or both image axes. The upper chart shows sampled
+  brightness. The lower chart colors coherent local streaks by their apparent
+  direction and slope. Each chart has a full-range navigator. The video column
+  includes frame stepping, forward and reverse playback, 4× shuttle, and playback
+  rate. To measure a trail, select two points on the brightness chart. Save the
+  region and measurements in a job or export the charts and sampled data.
 
 - **Terminal workspace (1.15.0 beta).** Choose Cines and Camera Control are the two startup actions.
   The left rail puts Calibrate in its own Setup section above analysis and measurement.
@@ -223,7 +224,7 @@ Development requires access to the pyphantom helper packages listed in
 `environment.yml`. The native build uses the versions in
 `packaging/runtime-requirements.txt`.
 
-The native Mac app is at 1.15.10. The Windows x64 packaging notes describe the
+The native Mac app is at 1.15.11. The Windows x64 packaging notes describe the
 previously prepared portable build (1.14.3). See [startup and Windows portability](docs/STARTUP_AND_WINDOWS.md) for
 runtime requirements, per-user settings, packaging and validation limits.
 
