@@ -1,4 +1,4 @@
-"""Short, locally supported brightness ridges in position–time images.
+"""Trace bright ridges in position–time images using short, oriented neighborhoods.
 
 Links join observed brightness maxima in adjacent samples. Their opacity
 expresses local evidence from image contrast, competing matches and slope
@@ -28,11 +28,22 @@ def _check_cancel(cancel):
         raise CancelledError()
 
 
-def _peaks(values, circular):
+def _fixed_texture(values):
+    """Bound stationary illumination correction by the observed spatial noise floor."""
+    stride = max(1, (len(values) + 255) // 256)
+    sample = np.ma.masked_invalid(values[::stride])
+    background = np.ma.median(sample, axis=0)
+    background = (background - np.ma.median(background)).filled(0.0)
+    noise = np.ma.median(np.ma.abs(np.diff(sample, axis=1)))
+    limit = 0.0 if np.ma.is_masked(noise) else 2.0 * float(noise)
+    return np.clip(background, -limit, limit).astype(np.float32)
+
+
+def _peaks(values, circular, background):
     """Sub-bin centers of locally prominent bright ridges in each sample."""
     size = values.shape[1]
     valid = np.isfinite(values)
-    filled = np.where(valid, values, 0).astype(np.float32, copy=False)
+    filled = np.where(valid, values - background, 0).astype(np.float32, copy=False)
     sigma = max(2.0, min(24.0, size / 18.0))
     pad = int(np.ceil(3 * sigma))
     mode = "wrap" if circular else "edge"
@@ -46,8 +57,13 @@ def _peaks(values, circular):
         denom = cv2.GaussianBlur(mask, k, s)
         return (numer / np.maximum(denom, 1e-6))[:, pad:-pad]
 
-    detail = smooth(1.25)
-    prominence = detail - smooth(sigma)
+    fine = smooth(1.25)
+    # The wider foreground kernel centers a diffuse stripe without following
+    # every ripple on its crest. Keep the fine response for narrow bright peaks.
+    foreground_sigma = max(1.25, min(4.5, size / 72))
+    detail = smooth(foreground_sigma) if foreground_sigma > 1.25 else fine
+    baseline = smooth(sigma)
+    prominence = detail - baseline
     # Estimate read/texture noise from neighboring valid pixels. A frame-wide
     # flash by itself has no positive local prominence.
     diff = np.abs(np.diff(values, axis=1))
@@ -71,35 +87,60 @@ def _peaks(values, circular):
         flags[:, [0, -1]] = False
     rows, cols = np.where(flags)
     curvature = 2.0 * (2.0 * detail[rows, cols] - prev[rows, cols] - nxt[rows, cols])
-    # Parabolic interpolation on the original, smoothed brightness.
+    # Sub-bin interpolation on the smoothed spatial profile.
     offsets = (nxt[rows, cols] - prev[rows, cols]) / np.maximum(curvature, 1e-15)
     centers = cols + offsets.clip(-0.5, 0.5)
-    support = prominence[rows, cols] / threshold[rows]
+    fine_prominence = fine - baseline
+    support = np.maximum(prominence[rows, cols], fine_prominence[rows, cols]) / threshold[rows]
     breaks = np.cumsum(np.bincount(rows, minlength=len(values)))[:-1]
-    return np.split(centers, breaks), np.split(support, breaks)
+    evidence = np.where(valid, prominence / threshold[:, None], 0).astype(np.float32)
+    return np.split(centers, breaks), np.split(support, breaks), evidence
 
 
-def _pairs(a, b, size, circular, valid, strength_a, strength_b):
+def _pairs(row, points, strengths, evidence, times, continuous, circular, valid):
+    """Score candidate displacements against up to four other observed profiles."""
+    size = evidence.shape[1]
+    a, b = points[row], points[row + 1]
+    strength_a, strength_b = strengths[row], strengths[row + 1]
     delta = b[None, :] - a[:, None]
     if circular:
         delta = (delta + size * 0.5) % size - size * 0.5
-    dist = np.abs(delta)
-    # Penalize matching a distinct ridge to a nearby, barely visible noise peak.
-    # Cap the cost so a feature can genuinely fade between two samples.
-    salience = abs(np.log2(strength_a[:, None]) - np.log2(strength_b[None, :]))
-    cost = dist + np.minimum(salience, 3.0)
-    near = cost.argmin(axis=1)
+    # Vote along each proposed ridge at neighboring recorded times. This
+    # distinguishes a moving broad band from stationary bumps on its flanks.
+    dt = times[row + 1] - times[row]
+    weaker = np.minimum(strength_a[:, None], strength_b[None, :])
+    affinity = np.sqrt(weaker * np.sqrt(strength_a[:, None] * strength_b[None, :]))
+    votes = np.zeros_like(delta)
+    count = 0
+    for offset in (-2, -1, 2, 3):
+        k = row + offset
+        if k < 0 or k >= len(times) or not continuous[min(k, row) : max(k, row + 1)].all():
+            continue
+        predicted = a[:, None] + (times[k] - times[row]) / dt * delta
+        index = np.rint(predicted).astype(int)
+        if circular:
+            observed = evidence[k, index % size]
+        else:
+            observed = np.where((index >= 0) & (index < size), evidence[k, index.clip(0, size - 1)], 0)
+        votes += np.clip(observed / np.maximum(weaker, 1e-4), 0, 1.4)
+        count += 1
+    affinity *= (0.15 + votes / max(1, count)) ** 2
+    # Modest preference for shorter links only after scoring the image evidence.
+    # A repeated texture supporting two opposite links equally gives zero margin.
+    affinity /= 1.0 + 3.0 * abs(delta) / size
+    near = affinity.argmax(axis=1)
     i = np.arange(len(a))
-    best = cost[i, near]
-    keep = (cost.argmin(axis=0)[near] == i) & (dist[i, near] < max(2.5, size / 8.0))
-    # A close runner-up progressively dims an association. An exact tie has
-    # no directional support. A lone peak has no competing candidate.
-    second = np.full(len(i), np.inf)
+    best = affinity[i, near]
+    keep = (affinity.argmax(axis=0)[near] == i) & (best > 0)
+    second = np.zeros(len(i))
     if len(b) > 1:
-        second = np.minimum(second, np.partition(cost, 1, axis=1)[:, 1])
+        second = np.maximum(second, np.partition(affinity, -2, axis=1)[:, -2])
     if len(a) > 1:
-        second = np.minimum(second, np.partition(cost, 1, axis=0)[1, near])
-    margin = ((1.0 - best / np.maximum(second, 1.0e-9)) / 0.46).clip(0.0, 1.0)
+        second = np.maximum(second, np.partition(affinity, -2, axis=0)[-2, near])
+    margin = np.clip((1 - second / np.maximum(best, 1.0e-12)) / 0.48, 0, 1)
+    if circular:
+        # An exact half-turn lands in the same bin in either direction.
+        margin *= np.clip(size * 0.5 - abs(delta[i, near]), 0, 1)
     keep &= margin > 0.025
     i = i[keep]
     j = near[i]
@@ -125,43 +166,50 @@ def extract_streaks(result, cancel=None):
     empty = np.empty(0, np.float32)
     if size < 3 or count < 3:
         return StreakLines(np.empty(0, np.int32), empty, empty, empty, 0.0, empty)
-    points, strengths = [], []
-    for start in range(0, count, 512):
-        _check_cancel(cancel)
-        centers, support = _peaks(values[start : start + 512], circular)
-        points.extend(centers)
-        strengths.extend(support)
-    offsets = np.r_[0, np.cumsum([len(p) for p in points])]
+    background = _fixed_texture(values)
     dt = np.diff(times)
     stride = np.diff(result.indices)
-    typical = np.median(dt / stride) if len(dt) else 0.0
+    typical = np.median(dt / stride)
+    regular = dt <= 1.6 * typical * stride
+    points, strengths = [], []
     starts, ends, shifts, rows, margins = [], [], [], [], []
-    for i in range(count - 1):
-        if i % 64 == 0:
-            _check_cancel(cancel)
-        if not len(points[i]) or not len(points[i + 1]) or dt[i] > 1.6 * typical * stride[i]:
-            continue
-        source, target, delta, margin = _pairs(
-            points[i],
-            points[i + 1],
-            size,
-            circular,
-            np.isfinite(values[i]) & np.isfinite(values[i + 1]),
-            strengths[i],
-            strengths[i + 1],
-        )
-        if len(source):
-            starts.append(source + offsets[i])
-            ends.append(target + offsets[i + 1])
-            shifts.append(delta)
-            margins.append(margin)
-            rows.append(np.full(len(source), i, np.int32))
+    point_count = 0
+    # An overlapping block contains all six observed profiles used by links
+    # in its interior. The oriented-filter workspace stays bounded on long clips.
+    for start in range(0, count, 512):
+        _check_cancel(cancel)
+        stop = min(start + 512, count)
+        lo, hi = max(0, start - 2), min(count, stop + 3)
+        centers, support, evidence = _peaks(values[lo:hi], circular, background)
+        valid = np.isfinite(values[lo:hi])
+        observed = valid.any(axis=1)
+        continuous = regular[lo : hi - 1] & observed[:-1] & observed[1:]
+        first, last = start - lo, stop - lo
+        offsets = np.r_[0, np.cumsum([len(p) for p in centers])]
+        offsets += point_count - offsets[first]
+        point_count = offsets[last]
+        points.extend(centers[first:last])
+        strengths.extend(support[first:last])
+        for i in range(first, min(last, hi - lo - 1)):
+            if i % 64 == 0:
+                _check_cancel(cancel)
+            if not continuous[i] or not len(centers[i]) or not len(centers[i + 1]):
+                continue
+            source, target, delta, margin = _pairs(
+                i, centers, support, evidence, times[lo:hi], continuous, circular, valid[i] & valid[i + 1]
+            )
+            if len(source):
+                starts.append(source + offsets[i])
+                ends.append(target + offsets[i + 1])
+                shifts.append(delta)
+                margins.append(margin)
+                rows.append(np.full(len(source), lo + i, np.int32))
     if not rows:
         return StreakLines(np.empty(0, np.int32), empty, empty, empty, 0.0, empty)
     starts, ends, shifts, rows, margins = map(np.concatenate, (starts, ends, shifts, rows, margins))
     speed = shifts / dt[rows]
     # Compare slopes using actual time and one spatial bin of localization uncertainty.
-    outgoing = np.full(offsets[-1], -1, dtype=np.int32)
+    outgoing = np.full(point_count, -1, dtype=np.int32)
     outgoing[starts] = np.arange(len(starts))
     prev = np.flatnonzero(outgoing[ends] >= 0)
     nxt = outgoing[ends[prev]]

@@ -10,11 +10,12 @@ keys, or private build credentials are included in this repository.
 
 ## What changed
 
-- **Angular Motion (1.15.12 beta).** Select an annulus, circle, square, rectangle,
+- **Angular Motion (1.15.13 beta).** Select an annulus, circle, square, rectangle,
   or freehand region on the source image. Inspect brightness by angle, horizontal
   position, vertical position, or both image axes. The upper chart shows sampled
   brightness. The lower chart colors coherent local streaks by their apparent
-  direction and slope. Strong local matches appear brighter and weaker matches fade.
+  direction and slope. It compares possible paths over several samples to follow a
+  broad or flickering ridge. Strong matches appear brighter and weaker matches fade.
   Both charts share a time window and playhead. Their full-range navigators
   meet across the workspace, between the source and playback controls on the
   left and between the charts on the right. The video column
@@ -227,7 +228,7 @@ Development requires access to the pyphantom helper packages listed in
 `environment.yml`. The native build uses the versions in
 `packaging/runtime-requirements.txt`.
 
-The native Mac app is at 1.15.12. The Windows x64 packaging notes describe the
+The native Mac app is at 1.15.13. The Windows x64 packaging notes describe the
 previously prepared portable build (1.14.3). See [startup and Windows portability](docs/STARTUP_AND_WINDOWS.md) for
 runtime requirements, per-user settings, packaging and validation limits.
 

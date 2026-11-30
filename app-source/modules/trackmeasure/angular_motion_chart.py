@@ -270,10 +270,13 @@ class AngularChart(QWidget):
             self._pan_start = None
             self.reset_zoom()
 
-    def _point(self, x, y):
+    def _time_at(self, x):
         rect = self.plot_rect()
         start, end = self._domain()
-        seconds = start + (x - rect.left()) / rect.width() * (end - start)
+        return start + (x - rect.left()) / rect.width() * (end - start)
+
+    def _point(self, x, y):
+        seconds = self._time_at(x)
         times = self.result.times
         if self._in_gap(seconds):
             return None
@@ -498,7 +501,7 @@ class AngularChart(QWidget):
             self.pointer = None
             self.setToolTip("Finish the measurement in the same axis lane.")
             return
-        self.setToolTip(self.reading(axis, frame, angle))
+        self.setToolTip(self.reading(axis, frame, angle, seconds=self._time_at(event.position().x())))
 
     def _pan_to(self, x):
         _, initial_x, start, end = self._pan_start
@@ -510,7 +513,7 @@ class AngularChart(QWidget):
         span = end - start
         self.center_view((start + end) / 2 - distance * span / self.plot_rect().width(), span)
 
-    def reading(self, axis, frame, coord):
+    def reading(self, axis, frame, coord, *, seconds=None):
         channel = self.maps[axis]
         row = int(np.searchsorted(channel.indices, frame))
         rawcoord = coord % 360 if axis == "rotation" else coord
@@ -704,7 +707,7 @@ class DirectionChart(AngularChart):
             painter.setPen(QColor("#c6c9d4"))
             painter.drawText(self.plot_rect(), Qt.AlignCenter, "No coherent brightness streaks")
 
-    def reading(self, axis, frame, coord):
+    def reading(self, axis, frame, coord, *, seconds=None):
         track = self.streaks.get(axis)
         channel = self.maps[axis]
         row = int(np.searchsorted(channel.indices, frame))
@@ -712,9 +715,10 @@ class DirectionChart(AngularChart):
         if track is not None and len(track.rows):
             a, b = np.searchsorted(track.rows, [max(0, row - 1), row + 1])
             if b > a:
-                centers = track.starts[a:b].copy()
-                past = track.rows[a:b] < row
-                centers[past] += track.deltas[a:b][past]
+                t = channel.times[row] if seconds is None else seconds
+                rows = track.rows[a:b]
+                fraction = (t - channel.times[rows]) / (channel.times[rows + 1] - channel.times[rows])
+                centers = track.starts[a:b] + fraction * track.deltas[a:b]
                 if axis == "rotation":
                     bins = channel.intensity.shape[1]
                     distance = abs((centers + 0.5 - coord * bins / 360 + bins / 2) % bins - bins / 2)
@@ -725,6 +729,9 @@ class DirectionChart(AngularChart):
                         else 1.0
                     )
                     distance = abs(centers - (coord - channel.coordinates[0]) / spacing)
+                # Only hit-test the portion drawn at the pointer time. A steep
+                # stroke can be many bins away from either frame's center.
+                distance = np.where((fraction >= 0) & (fraction <= 1), distance, np.inf)
                 best = int(distance.argmin())
                 if distance[best] <= max(
                     1.25, 3.5 * channel.intensity.shape[1] / self.lane_rect(axis).height()

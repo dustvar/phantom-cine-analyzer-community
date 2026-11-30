@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication
 from angular_motion import AngularMap
 from angular_motion_chart import AngularChart, DirectionChart
 from angular_motion_timeline import AngularTimeline
-from motion_streaks import extract_streaks, streak_raster, BACKGROUND
+from motion_streaks import extract_streaks, streak_raster, StreakLines, BACKGROUND
 
 
 def light_map(axis="rotation", n=280):
@@ -93,6 +93,24 @@ class DirectionWidgetTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_hover_follows_the_rendered_stroke_between_samples_and_across_seam(self):
+        m = light_map(n=4)
+        direction = DirectionChart()
+        self.addCleanup(direction.close)
+        direction.resize(640, 360)
+        direction.show()
+        lines = StreakLines(
+            rows=np.array([0]), starts=np.array([175.0]), deltas=np.array([16.0]),
+            rates=np.array([88.9]), scale=90, confidence=np.array([1.0]),
+        )
+        direction.set_maps({"rotation": m}, {"rotation": lines})
+        self.app.processEvents()
+        # At 3/8 of the interval the center has wrapped from 351° to 3°.
+        point = direction.screen_point(0.375, 3.0).toPoint()
+        QTest.mouseMove(direction, point)
+        self.assertIn("CW · apparent slope", direction.toolTip())
+        self.assertIn("No clear streak", direction.reading("rotation", 1, 31.0, seconds=0.00125))
 
     def test_xy_measurements_and_linked_navigators(self):
         data = {k: light_map(k) for k in ("x", "y")}

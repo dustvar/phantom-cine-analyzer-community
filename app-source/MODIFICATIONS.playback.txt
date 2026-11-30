@@ -606,3 +606,9 @@ Camera Control 1.14.21
   green playhead with the charts.
 - Show weaker local streak matches at lower opacity. Stronger matches remain
   brighter and unsupported intervals stay dark.
+
+1.15.13 Beta — Brightness ridge tracing
+- Follow bright bands across multiple samples in the direction chart, including
+  bands that broaden or flicker. Line opacity reflects support in the footage.
+- Hover along a line between recorded samples to inspect the slope of that
+  segment where it appears.
