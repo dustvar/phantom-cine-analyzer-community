@@ -69,7 +69,8 @@ class WorkspaceJobMixin:
         c=self.comparator_panel
         states=deepcopy(c.saved_states)
         if c.session is not None:states[c.session.path]=deepcopy(c.settings())
-        workflows = {self.overlay_panel: 'overlay', c: 'comparator', self.bos_panel: 'bos', self.event_finder: 'event_finder'}
+        workflows = {self.overlay_panel: 'overlay', c: 'comparator', self.bos_panel: 'bos',
+                     self.event_finder: 'event_finder', self.colorize_panel: 'colorize'}
         view=dict(tool=next((name for name in TOOL_BUTTONS if getattr(self,name) is self.current_tool),'viewer_tool'),
             workflow=workflows.get(self.workflow_stack.currentWidget(), 'analysis'),
             tab=self.main_tab.currentIndex(), hidden=sorted(self.hidden_cine_indices),clip_ranges=deepcopy(self.workspace_clip_ranges),
@@ -93,11 +94,13 @@ class WorkspaceJobMixin:
         return dict(contexts=[capture_context(ctx) for ctx in self.vm.workspace_contexts],active=self.vm.active_cine_index,
             track_type=self.vm.track_type,n_diff=self.vm.n_diff,view=view,
             comparator=dict(states=states,source=c.session.path if c.session is not None else '',position=c.slider.value()),
-            overlay=self.overlay_panel.settings(), bos=self.bos_panel.settings(), event_finder=self.event_finder.settings())
+            overlay=self.overlay_panel.settings(), bos=self.bos_panel.settings(), event_finder=self.event_finder.settings(),
+            colorize=self.colorize_panel.settings(),
+            colorize_sources=deepcopy(list(self.colorize_panel.remembered.values())))
 
     def save_job_path(self,path):
         payload=self.capture_job()
-        if not payload['contexts'] and not any(payload['overlay']['paths']) and not payload['comparator']['source'] and not payload['bos']['path'] and not payload['event_finder'].get('path'):
+        if not payload['contexts'] and not any(payload['overlay']['paths']) and not payload['comparator']['source'] and not payload['bos']['path'] and not payload['event_finder'].get('path') and not payload['colorize']['path']:
             raise ValueError('Load footage before saving a job.')
         if Path(path).suffix.lower()!='.pcajob':path=str(path)+'.pcajob'
         save_job(path,payload);self.job_path=str(Path(path).resolve())
@@ -118,7 +121,7 @@ class WorkspaceJobMixin:
     def open_job_dialog(self):
         path,_=QFileDialog.getOpenFileName(self,'Open complete job',str(Path.home()/'Desktop'),'Phantom job (*.pcajob)')
         if not path:return
-        if self.vm.workspace_contexts or any(self.overlay_panel.settings()['paths']) or self.bos_panel.settings()['path'] or self.event_finder.settings().get('path'):
+        if self.vm.workspace_contexts or any(self.overlay_panel.settings()['paths']) or self.bos_panel.settings()['path'] or self.event_finder.settings().get('path') or self.colorize_panel.settings()['path']:
             answer=QMessageBox.question(self,'Open another job','Save the current job before opening another?',QMessageBox.StandardButton.Save|QMessageBox.StandardButton.Discard|QMessageBox.StandardButton.Cancel,QMessageBox.StandardButton.Save)
             if answer==QMessageBox.StandardButton.Cancel:return
             if answer==QMessageBox.StandardButton.Save and not self.save_job_dialog():return
@@ -127,15 +130,16 @@ class WorkspaceJobMixin:
     def request_open_job(self,path):
         # Finish short decoder jobs without sharing or closing their readers mid-use.
         self._stop_playback();self.overlay_panel.pause();self.comparator_panel.pause();self.bos_panel.pause()
+        self.colorize_panel.pause()
         if self.event_finder.busy():
             QMessageBox.information(self, 'Open job', 'Finish or cancel the event search before opening another job.')
             return
         if self._job_work_busy():
             QMessageBox.warning(self,'Open job','Finish or cancel tracking / Cine loading first.');return
-        if (self.comparator_panel.export_job is not None or getattr(self.bos_panel, '_bos_export_worker', None) is not None
+        if (self.comparator_panel.export_job is not None or self.colorize_panel.export_job is not None or getattr(self.bos_panel, '_bos_export_worker', None) is not None
                 or (self.export_job is not None and self.export_job.isRunning())):
             QMessageBox.warning(self,'Open job','Finish or cancel the running export first.');return
-        if self.overlay_panel.busy() or self.comparator_panel.busy() or self.bos_panel.busy():
+        if self.overlay_panel.busy() or self.comparator_panel.busy() or self.bos_panel.busy() or self.colorize_panel.busy():
             QTimer.singleShot(100,self,lambda:self.request_open_job(path));return
         try:self.open_job_path(path,relink=self._relink_job_media)
         except Exception as error:
@@ -147,7 +151,7 @@ class WorkspaceJobMixin:
 
     def open_job_path(self,path,relink=None):
         if getattr(self,'_guide',None):self._cancel_guided_setup()
-        if self._job_work_busy() or self.event_finder.busy() or self.overlay_panel.busy() or self.comparator_panel.busy() or self.bos_panel.busy():
+        if self._job_work_busy() or self.event_finder.busy() or self.overlay_panel.busy() or self.comparator_panel.busy() or self.bos_panel.busy() or self.colorize_panel.busy():
             raise ValueError('Wait for the current operation before opening a job.')
         payload=resolve_media(read_job(path),path,relink)
         contexts=[]
@@ -201,9 +205,14 @@ class WorkspaceJobMixin:
             c.add_sources(list(c.saved_states),source)
             c._job_restore_position=payload['comparator'].get('position',0)
         self.overlay_panel.apply_settings(payload['overlay'])
+        self.colorize_panel.apply_settings(payload.get('colorize', {}))
+        self.colorize_panel.remembered.update((s['path'], s) for s in payload.get('colorize_sources', []))
         self.bos_panel.apply_settings(payload.get('bos', {}))
         self.event_finder.apply_settings(payload.get('event_finder', {}))
         workflow=payload['view']['workflow']
+        if workflow == 'colorize':
+            self.colorize_tool.setChecked(True)
+            self._show_colorize(restore=True)
         if workflow == 'event_finder':
             self.event_tool.setChecked(True)
             self._show_event_finder(restore=True)
@@ -224,8 +233,11 @@ class WorkspaceJobMixin:
         def numbers(values,length,low=-1e12,high=1e12):
             return isinstance(values,(list,tuple)) and len(values)==length and all(number(x,low,high) for x in values)
         v=p.get('view')
-        if not isinstance(v,dict) or v.get('tool') not in TOOL_BUTTONS or v.get('workflow') not in ('analysis','overlay','comparator','bos','event_finder'):
+        if not isinstance(v,dict) or v.get('tool') not in TOOL_BUTTONS or v.get('workflow') not in ('analysis','overlay','comparator','bos','event_finder','colorize'):
             raise ValueError('Invalid saved workspace view.')
+        if 'colorize' in p or 'colorize_sources' in p:
+            from workspace_job import validate_colorize_sources
+            validate_colorize_sources(p)
         if 'event_finder' in p:
             from event_finder_ui import validate_event_settings
             p['event_finder'] = validate_event_settings(p['event_finder'])

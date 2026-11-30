@@ -10,6 +10,14 @@ keys, or private build credentials are included in this repository.
 
 ## What changed
 
+- **Colorize (1.15.8 beta).** Open monochrome footage, click a point in the picture
+  and choose the color you want there. Add references to other regions or frames.
+  PCA matches each reference across frames and uses nearby tones to estimate
+  color. **Color coverage** sets how far the color spreads and **Strength** sets
+  its saturation. Choose **Black** or **White** to keep an area neutral while
+  preserving its original shading. Save the references in a job or export a
+  colorized MP4. The colors are illustrative and the original Cine stays intact.
+
 - **Terminal workspace (1.15.0 beta).** Choose Cines and Camera Control are the two startup actions.
   The left rail puts Calibrate in its own Setup section above analysis and measurement.
   Info, Adjust and the tracking inspector open from the header and close with a second click.
@@ -215,7 +223,7 @@ Development requires access to the pyphantom helper packages listed in
 `environment.yml`. The native build uses the versions in
 `packaging/runtime-requirements.txt`.
 
-The native Mac app is at 1.14.16. The Windows x64 packaging notes describe the
+The native Mac app is at 1.15.8. The Windows x64 packaging notes describe the
 previously prepared portable build (1.14.3). See [startup and Windows portability](docs/STARTUP_AND_WINDOWS.md) for
 runtime requirements, per-user settings, packaging and validation limits.
 

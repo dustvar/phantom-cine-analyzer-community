@@ -575,3 +575,10 @@ Camera Control 1.14.21
   reports it is ready for the selected action.
 - Reconnect to the last camera by its saved address and serial number when it
   is present on wired Ethernet and misses the discovery broadcast.
+
+1.15.8 Beta — Colorize
+- Sample a point in monochrome footage and assign a color. PCA matches each
+  reference across frames and uses nearby tones to estimate color.
+- Adjust Color coverage to reach a smaller or larger area. Strength changes
+  saturation. The Black and White shortcuts preserve neutral shading.
+- Save color references with the job and export the selected frames as a colorized MP4.
