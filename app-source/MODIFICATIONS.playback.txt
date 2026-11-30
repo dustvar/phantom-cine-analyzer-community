@@ -599,3 +599,10 @@ Camera Control 1.14.21
   video. Each chart has an independent time navigator.
 - Add native frame seeking, single-frame steps, forward and reverse playback,
   variable playback rate, and 4× shuttle to the source column.
+
+1.15.12 Beta — Linked motion charts
+- Zoom or pan either chart to inspect the same time interval in both. The two
+  full-range navigators touch across the width of the workspace and share a
+  green playhead with the charts.
+- Show weaker local streak matches at lower opacity. Stronger matches remain
+  brighter and unsupported intervals stay dark.

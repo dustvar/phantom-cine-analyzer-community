@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSpinBox,
-    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
@@ -45,6 +44,7 @@ from angular_motion import (
     validate_region,
 )
 from angular_motion_chart import ACCENTS, AngularChart, DirectionChart, duration_text
+from angular_motion_layout import MotionPanes
 from angular_motion_regions import HINTS, RegionView
 from angular_motion_timeline import AngularTimeline
 from angular_motion_transport import AngularTransport
@@ -307,14 +307,10 @@ class AngularMotionPanel(QWidget):
         header.addWidget(self.open_button)
         root.addLayout(header)
 
-        self.splitter = QSplitter(Qt.Horizontal)
-        self.splitter.setChildrenCollapsible(False)
-        root.addWidget(self.splitter, 1)
-        left = QWidget()
-        l = QVBoxLayout(left)
-        l.setContentsMargins(0, 0, 3, 0)
-        l.setSpacing(5)
-        self.splitter.addWidget(left)
+        self.panes = MotionPanes()
+        root.addWidget(self.panes, 1)
+        preview = self.panes.preview
+        playback = self.panes.playback
         selectors = QGridLayout()
         selectors.setSpacing(4)
         self.shape = QComboBox()
@@ -341,12 +337,11 @@ class AngularMotionPanel(QWidget):
             selectors.addWidget(caption, row, 0)
             selectors.addWidget(field, row, 1)
         selectors.setColumnStretch(1, 1)
-        l.addLayout(selectors)
+        preview.addLayout(selectors)
 
         self.view = RegionView()
         self.view.setMinimumSize(120, 100)
         self.view.regionEdited.connect(self._set_region)
-        l.addWidget(self.view, 1)
         self.contrast = QComboBox()
         self.contrast.setAccessibleName("Source preview contrast")
         self.contrast.addItem("Stretch preview", True)
@@ -368,11 +363,12 @@ class AngularMotionPanel(QWidget):
         preview_row = QHBoxLayout()
         preview_row.addWidget(self.contrast, 1)
         preview_row.addWidget(self.region_help)
-        l.addLayout(preview_row)
+        preview.addWidget(self.view, 1)
         self.transport = AngularTransport(preview_busy=lambda: self.preview_pending)
         self.transport.seekRequested.connect(self.seek)
         self.slider, self.frame = self.transport.slider, self.transport.frame
-        l.addWidget(self.transport)
+        playback.addWidget(self.transport)
+        playback.addLayout(preview_row)
         self.range_button = QToolButton()
         self.range_button.setText("Frame range")
         self.range_button.setCheckable(True)
@@ -386,7 +382,7 @@ class AngularMotionPanel(QWidget):
         actions.addWidget(self.range_button)
         actions.addStretch()
         actions.addWidget(self.analyze)
-        l.addLayout(actions)
+        playback.addLayout(actions)
         self.range_fields = QWidget()
         fields = QGridLayout(self.range_fields)
         fields.setContentsMargins(0, 0, 0, 0)
@@ -412,26 +408,11 @@ class AngularMotionPanel(QWidget):
         self.full.clicked.connect(self._full_range)
         fields.addWidget(self.full, 2, 0)
         fields.addWidget(self.sampling, 2, 1)
-        l.addWidget(self.range_fields)
+        playback.addWidget(self.range_fields)
         self.range_fields.hide()
         self.range_button.toggled.connect(self._show_range)
 
-        right = QSplitter(Qt.Vertical)
-        right.setChildrenCollapsible(False)
-        self.splitter.addWidget(right)
-        self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 3)
-        self.splitter.setSizes([255, 765])
-
-        def chart_area():
-            page = QWidget()
-            layout = QVBoxLayout(page)
-            layout.setContentsMargins(3, 0, 0, 0)
-            layout.setSpacing(2)
-            right.addWidget(page)
-            return layout
-
-        v = chart_area()
+        v = self.panes.brightness
         tools = QHBoxLayout()
         tools.setSpacing(4)
         tools.addWidget(QLabel("Brightness"))
@@ -457,7 +438,7 @@ class AngularMotionPanel(QWidget):
         tools.addWidget(self.wrap)
         self.fit = QToolButton()
         self.fit.setText("Fit")
-        self.fit.setToolTip("Show the entire analyzed time range. Scroll over the chart to zoom.")
+        self.fit.setToolTip("Show the entire analyzed time range in both charts.")
         self.fit.clicked.connect(lambda: self.chart.reset_zoom())
         tools.addWidget(self.fit)
         self.export = QToolButton()
@@ -473,31 +454,30 @@ class AngularMotionPanel(QWidget):
         v.addLayout(tools)
         self.chart = AngularChart()
         v.addWidget(self.chart, 1)
-        self.timeline = AngularTimeline(self.chart)
-        v.addWidget(self.timeline)
         self.chart.seekFrame.connect(self._inspect_frame)
         self.chart.measuredAxis.connect(self._measured)
         self.chart.detailRequested.connect(self._detail)
         self.guide = QLabel()
         self.guide.setWordWrap(True)
-        v.addWidget(self.guide)
+        playback.addWidget(self.guide)
+        playback.addStretch(1)
 
-        lower = chart_area()
+        lower = self.panes.direction
         lower_tools = QHBoxLayout()
         lower_tools.addWidget(QLabel("Streak direction"))
         lower_tools.addStretch()
         self.direction_fit = QToolButton()
         self.direction_fit.setText("Fit")
-        self.direction_fit.setToolTip("Show the full recorded time in the direction chart.")
+        self.direction_fit.setToolTip("Show the entire analyzed time range in both charts.")
         self.direction_fit.clicked.connect(lambda: self.direction_chart.reset_zoom())
         lower_tools.addWidget(self.direction_fit)
         lower.addLayout(lower_tools)
-        self.direction_chart = DirectionChart()
+        self.direction_chart = DirectionChart(time_view=self.chart.time_view)
         lower.addWidget(self.direction_chart, 1)
-        self.direction_timeline = AngularTimeline(self.direction_chart)
-        lower.addWidget(self.direction_timeline)
+        self.timeline = AngularTimeline(self.chart, "Brightness", joined="below")
+        self.direction_timeline = AngularTimeline(self.direction_chart, "Direction", joined="above")
+        self.panes.set_navigators(self.timeline, self.direction_timeline)
         self.direction_chart.seekFrame.connect(self._inspect_frame)
-        right.setSizes([350, 350])
         self.rate_button = QToolButton()
         self.rate_button.clicked.connect(self._show_rates)
         header.insertWidget(header.indexOf(self.export), self.rate_button)
@@ -553,7 +533,7 @@ class AngularMotionPanel(QWidget):
         self.chart.set_mode(mode)
         rotation = self.state["projection"] == "rotation"
         hints = {
-            "seek": "Click either chart to inspect a frame. Scroll to zoom.",
+            "seek": "Click a chart to inspect a frame. Drag to pan or scroll to zoom both charts.",
             "measure": "Click two points on one streak."
             + (" Repeat 360° to follow it across the seam." if rotation else ""),
             "detail": "Drag across the brightness chart to analyze every frame in that interval.",
@@ -676,8 +656,7 @@ class AngularMotionPanel(QWidget):
         self.view.message = "Opening Cine…" if state["path"] else "Open a Cine to select a region."
         self.view.update()
         self._clear_maps()
-        for chart in (self.chart, self.direction_chart):
-            chart.position = state["position"]
+        self.chart.position = state["position"]
         self.status.clear()
         with QSignalBlocker(self.sampling):
             self.sampling.setCurrentIndex(self.sampling.findData(state["sampling"]))
@@ -756,14 +735,12 @@ class AngularMotionPanel(QWidget):
     def _sync_frame(self):
         index = self.state["position"]
         self.transport.sync(index, self.info.count, self.info.first)
-        for chart in (self.chart, self.direction_chart):
-            chart.position = index
-            if self._follow_cursor and chart.result is not None and chart.view_domain is not None:
-                seconds = chart.sample_time(index)
-                left, right = chart.view_domain
-                if seconds is not None and not left <= seconds <= right:
-                    chart.center_view(seconds, right - left)
-            chart.update()
+        self.chart.position = index
+        if self._follow_cursor and self.chart.result is not None and self.chart.view_domain is not None:
+            seconds = self.chart.sample_time(index)
+            left, right = self.chart.view_domain
+            if seconds is not None and not left <= seconds <= right:
+                self.chart.center_view(seconds, right - left)
 
     def _sync_bounds(self):
         n = self.info.count - 1
@@ -883,8 +860,7 @@ class AngularMotionPanel(QWidget):
             if job.result is not None and not job.cancel.is_set():
                 self.state["analyzed"] = True
                 self.maps = job.result
-                for chart in (self.chart, self.direction_chart):
-                    chart.position = self.state["position"]
+                self.chart.position = self.state["position"]
                 self.chart.set_maps(self.maps, lines=self._lines())
                 self.direction_chart.set_maps(self.maps, streaks=job.streaks)
                 first_map = next(iter(self.maps.values()))
@@ -976,6 +952,7 @@ class AngularMotionPanel(QWidget):
         self.contrast.setEnabled(ready)
         self.transport.setEnabled(ready)
         mapped = bool(self.maps) and not running
+        self.panes.band.setVisible(bool(self.maps))
         rotation = self.state["projection"] == "rotation"
         self.wrap.setVisible(rotation)
         for w in (

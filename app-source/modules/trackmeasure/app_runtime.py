@@ -8,7 +8,7 @@ import shutil
 import sys
 import time
 
-APP_VERSION = '1.15.11'
+APP_VERSION = '1.15.12'
 APP_NAME = 'Phantom Cine Analyzer Additional Features'
 
 

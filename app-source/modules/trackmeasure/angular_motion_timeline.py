@@ -5,12 +5,15 @@ from PySide6.QtCore import Qt, QRectF
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
+from angular_motion_chart import draw_playhead
+
 
 class AngularTimeline(QWidget):
-    def __init__(self, chart, label="Full range"):
+    def __init__(self, chart, label="Full range", *, joined=None):
         super().__init__()
         self.chart = chart
         self.label = label
+        self.joined = joined
         self.thumbnail = None
         self.thumbnail_key = None
         self.drag_offset = 0.0
@@ -19,9 +22,10 @@ class AngularTimeline(QWidget):
         self.setCursor(Qt.OpenHandCursor)
         self.setAccessibleName(label + " · full analyzed time range")
         self.setToolTip(
-            "Click or drag to inspect a time. The outline shows the interval in the chart above. Use the arrow keys to move it."
+            "Click to inspect a time. Drag the outlined interval to pan the charts together. The green line marks the displayed frame."
         )
         chart.viewportChanged.connect(self._changed)
+        chart.time_view.frameChanged.connect(self.update)
         self._changed()
 
     def _changed(self):
@@ -32,8 +36,9 @@ class AngularTimeline(QWidget):
         self.update()
 
     def _strip(self):
-        plot = self.chart.plot_rect()
-        return QRectF(plot.left(), 3, plot.width(), self.height() - 6)
+        top = 0 if self.joined == "above" else 3
+        bottom = 0 if self.joined == "below" else 3
+        return QRectF(65, top, max(1, self.width() - 76), self.height() - top - bottom)
 
     def paintEvent(self, event):
         chart = self.chart
@@ -69,6 +74,10 @@ class AngularTimeline(QWidget):
         painter.fillRect(QRectF(right, strip.top(), strip.right() - right, strip.height()), shade)
         painter.setPen(QPen(QColor("#a1f3df"), 2 if self.hasFocus() else 1.5))
         painter.drawRect(QRectF(left, strip.top(), max(2.0, right - left), strip.height()))
+        play_time = chart.sample_time(chart.position)
+        if play_time is not None:
+            x = strip.left() + (play_time - times[0]) * scale
+            draw_playhead(painter, round(x), strip.top(), strip.bottom())
 
     def _time_at(self, x):
         times = self.chart.result.times
@@ -76,19 +85,24 @@ class AngularTimeline(QWidget):
         fraction = np.clip((x - strip.left()) / strip.width(), 0.0, 1.0)
         return times[0] + fraction * (times[-1] - times[0])
 
-    def _move_to(self, seconds, span):
+    def _move_to(self, seconds, span, *, frame_time=None):
         chart = self.chart
         times = chart.result.times
         chart.center_view(seconds, span)
-        i = int(np.searchsorted(times, seconds).clip(0, len(times) - 1))
-        if i and abs(seconds - times[i - 1]) < abs(seconds - times[i]):
+        target = seconds if frame_time is None else frame_time
+        i = int(np.searchsorted(times, target).clip(0, len(times) - 1))
+        if i and abs(target - times[i - 1]) < abs(target - times[i]):
             i -= 1
         index = int(chart.result.indices[i])
         if index != chart.position:
             chart.seekFrame.emit(index)
 
     def mousePressEvent(self, event):
-        if event.button() != Qt.LeftButton or not self._strip().contains(event.position()):
+        if (
+            self.chart.result is None
+            or event.button() != Qt.LeftButton
+            or not self._strip().contains(event.position())
+        ):
             return
         self.setCursor(Qt.ClosedHandCursor)
         chart = self.chart
@@ -101,12 +115,17 @@ class AngularTimeline(QWidget):
             self.drag_offset = 0.0
         else:
             self.drag_offset = (first + last) / 2 - t if first <= t <= last else 0.0
-        self._move_to(t + self.drag_offset, span)
+        self._move_to(t + self.drag_offset, span, frame_time=t)
 
     def mouseMoveEvent(self, event):
-        if event.buttons() & Qt.LeftButton and self.cursor().shape() == Qt.ClosedHandCursor:
+        if (
+            self.chart.result is not None
+            and event.buttons() & Qt.LeftButton
+            and self.cursor().shape() == Qt.ClosedHandCursor
+        ):
             first, last = self.chart._domain()
-            self._move_to(self._time_at(event.position().x()) + self.drag_offset, last - first)
+            t = self._time_at(event.position().x())
+            self._move_to(t + self.drag_offset, last - first, frame_time=t)
 
     def mouseReleaseEvent(self, event):
         self.setCursor(Qt.OpenHandCursor)

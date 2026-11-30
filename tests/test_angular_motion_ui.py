@@ -167,7 +167,7 @@ class AngularWidgetTests(unittest.TestCase):
         QTest.mouseClick(p.view, Qt.LeftButton, pos=viewport(56, 47))
         np.testing.assert_allclose(p.state["ring"][:2], [56, 47], atol=0.5)
 
-    def test_xy_maps_independent_navigation_measurements_and_export(self):
+    def test_xy_maps_shared_navigation_measurements_and_export(self):
         p = self.panel
         p.shape.setCurrentIndex(p.shape.findData("rectangle"))
         p.projection.setCurrentIndex(p.projection.findData("xy"))
@@ -179,15 +179,20 @@ class AngularWidgetTests(unittest.TestCase):
         self.assertFalse(p.wrap.isVisible())
         p.direction_chart.zoom_at(.2, .35)
         lower_domain = p.direction_chart._domain()
+        self.assertEqual(p.chart._domain(), lower_domain)
         p.chart.zoom_at(.9, .5)
         upper_domain = p.chart._domain()
+        self.assertNotEqual(upper_domain, lower_domain)
+        self.assertEqual(p.direction_chart._domain(), upper_domain)
         p.chart.seekFrame.emit(8)
         self._wait(lambda: not p.preview_pending)
-        self.assertEqual(p.direction_chart._domain(), lower_domain)
+        self.assertEqual(p.direction_chart._domain(), upper_domain)
+        self.assertEqual(p.direction_chart.position, 8)
         p.direction_chart.seekFrame.emit(2)
         self._wait(lambda: not p.preview_pending)
         self.assertEqual(p.chart._domain(), upper_domain)
         self.assertEqual(p.frame.value(), p.info.first + 2)
+        self.assertEqual(p.chart.position, p.direction_chart.position)
         p.chart.reset_zoom()
         p.mode.setCurrentIndex(p.mode.findData("measure"))
         for axis in ("y", "x"):
@@ -216,6 +221,33 @@ class AngularWidgetTests(unittest.TestCase):
         p.shape.setCurrentIndex(p.shape.findData("freehand"))
         self.assertFalse(p.analyze.isEnabled())
         self.assertFalse(p.maps)
+
+    def test_full_width_navigators_separate_preview_from_transport(self):
+        self._analyze()
+        p = self.panel
+        for width, height in ((1360, 810), (810, 585)):
+            p.resize(width, height)
+            self.app.processEvents()
+            self.app.processEvents()
+
+            def origin(widget):
+                return widget.mapTo(p, QPoint(0, 0))
+
+            upper, lower = origin(p.timeline), origin(p.direction_timeline)
+            self.assertEqual(upper.y()+p.timeline.height(), lower.y())
+            self.assertEqual(upper.x(), lower.x())
+            self.assertEqual(p.timeline.width(), p.direction_timeline.width())
+            self.assertLessEqual(upper.x(), origin(p.view).x())
+            self.assertGreaterEqual(upper.x()+p.timeline.width(), origin(p.chart).x()+p.chart.width())
+            self.assertLessEqual(origin(p.view).y()+p.view.height(), upper.y())
+            self.assertGreaterEqual(origin(p.transport).y(), lower.y()+p.direction_timeline.height())
+            self.assertEqual(origin(p.chart).x(), origin(p.direction_chart).x())
+            self.assertEqual(p.chart.width(), p.direction_chart.width())
+            self.assertGreater(p.timeline._strip().width(), p.chart.plot_rect().width()+p.view.width()-12)
+        p.panes.lower.moveSplitter(285, 1)
+        self.app.processEvents()
+        self.assertEqual(p.panes.upper.sizes(), p.panes.lower.sizes())
+        self.assertEqual(origin(p.chart).x(), origin(p.direction_chart).x())
 
     def test_chart_gaps_are_neither_drawn_nor_clickable(self):
         self._analyze()

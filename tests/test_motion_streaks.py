@@ -94,10 +94,10 @@ class DirectionWidgetTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_xy_measurements_and_independent_navigators(self):
+    def test_xy_measurements_and_linked_navigators(self):
         data = {k: light_map(k) for k in ("x", "y")}
         brightness = AngularChart()
-        direction = DirectionChart()
+        direction = DirectionChart(time_view=brightness.time_view)
         overview = AngularTimeline(direction, "Direction")
         for widget in (brightness, direction, overview):
             widget.resize(740, 270 if widget is not overview else 32)
@@ -109,9 +109,9 @@ class DirectionWidgetTests(unittest.TestCase):
         self.assertTrue(overview.isVisible())
         self.assertIs(brightness.result, data["x"])
         brightness.zoom_at(0.5, 0.32)
-        self.assertEqual(direction._domain(), (data["x"].times[0], data["x"].times[-1]))
+        self.assertEqual(direction._domain(), brightness._domain())
         QTest.mouseClick(overview, Qt.LeftButton, pos=overview.rect().center())
-        self.assertNotEqual(brightness._domain(), direction._domain())
+        self.assertEqual(brightness._domain(), direction._domain())
         brightness.reset_zoom()
         brightness.set_mode("measure")
         events = []
