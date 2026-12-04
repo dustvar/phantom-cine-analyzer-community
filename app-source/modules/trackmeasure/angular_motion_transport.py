@@ -6,6 +6,7 @@ from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QHBoxLayout,
@@ -235,6 +236,8 @@ class AngularTransport(QWidget):
         elif modifiers != Qt.NoModifier:
             return False
         elif key == Qt.Key_Space:
+            if isinstance(watched, QCheckBox):
+                return False
             if not event.isAutoRepeat():
                 self.pause() if self.speed else self.play(1)
         elif key in (Qt.Key_J, Qt.Key_L):

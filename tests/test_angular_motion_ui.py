@@ -14,7 +14,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-from angular_motion_ui import AngularMotionPanel, _stretch_preview
+from angular_motion_ui import AngularMotionPanel, _stretch_preview, validate_angular_settings
 import test_angular_motion as cine_fixtures
 
 
@@ -221,6 +221,106 @@ class AngularWidgetTests(unittest.TestCase):
         p.shape.setCurrentIndex(p.shape.findData("freehand"))
         self.assertFalse(p.analyze.isEnabled())
         self.assertFalse(p.maps)
+
+    def test_annulus_follow_pins_displayed_frame_and_only_draws_measured_centers(self):
+        p = self.panel
+        self._analyze()
+        original = p.chart.result
+        center = np.array(self.ring[:2])
+        indices = np.array([2, 4, 6])
+        centers = np.array([center, center + [5, -3], [np.nan, np.nan]])
+        tracked = replace(original, indices=indices, times=original.times[indices],
+                          intensity=original.intensity[indices].copy(), centers=centers)
+        tracked.intensity[-1] = np.nan
+        p.seek(2)
+        self._wait(lambda: not p.preview_pending)
+        p.follow.click()
+        self.assertEqual(p.settings()["follow_reference"], 2)
+        self.assertFalse(p.maps)
+        self.assertIn("-8", p.reference_button.text())
+        p.seek(4)
+        self._wait(lambda: not p.preview_pending)
+        self.assertIsNone(p.view.region)
+        self.assertIn("Analyze", p.view.lock_label.text())
+        with patch("angular_motion_ui.scan_region", return_value={"rotation": tracked}) as scan:
+            p.analyze.click()
+            self._wait(lambda: bool(p.maps))
+        self.assertEqual(scan.call_args.kwargs["follow_reference"], 2)
+        self.assertIs(scan.call_args.kwargs["follow_denoise"], True)
+        np.testing.assert_allclose(p.view.region["geometry"][:2], centers[1])
+        self.assertFalse(p.view.editable)
+        self.assertEqual(p.state["ring"], self.ring)
+        for index, label in ((3, "Unsampled frame"), (6, "Lock lost"), (10, "Outside analyzed range")):
+            p.seek(index)
+            self._wait(lambda: not p.preview_pending)
+            self.assertIsNone(p.view.region)
+            self.assertEqual(p.view.lock_label.text(), label)
+        p.mode.setCurrentIndex(p.mode.findData("measure"))
+        self._click(6, 200)
+        self.assertIsNone(p.chart.first_point)
+        self._click(4, 200)
+        self.assertIsNotNone(p.chart.first_point)
+        p.mode.setCurrentIndex(0)
+        saved = p.settings()
+        self.assertEqual(validate_angular_settings(saved), saved)
+        old = dict(saved)
+        del old["follow_reference"]
+        self.assertIsNone(validate_angular_settings(old)["follow_reference"])
+        dest = self.folder / "follow.csv"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(dest), "")):
+            p._export("map")
+        self._wait(lambda: not p.busy())
+        np.testing.assert_allclose(np.loadtxt(dest, delimiter=",", skiprows=1)[:, 2:4], centers)
+        self.assertIn("annulus_center_x_px,annulus_center_y_px", dest.read_text().splitlines()[0])
+
+        p.reference_button.click()
+        self._wait(lambda: not p.preview_pending)
+        self.assertEqual(p.state["position"], 2)
+        self.assertTrue(p.view.editable)
+        self.assertEqual(p.view.lock_label.text(), "Reference frame")
+        p.seek(4)
+        self._wait(lambda: not p.preview_pending)
+        p.repin_action.trigger()
+        self.assertEqual(p.state["follow_reference"], 4)
+        np.testing.assert_allclose(p.state["ring"][:2], centers[1])
+        self.assertEqual(validate_angular_settings(p.settings()), p.settings())
+        self.assertFalse(p.maps)
+        p.denoise_action.trigger()
+        self.assertFalse(p.settings()["follow_denoise"])
+        with patch("angular_motion_ui.scan_region", return_value={"rotation": tracked}) as scan:
+            p.analyze.click()
+            self._wait(lambda: bool(p.maps))
+        self.assertIs(scan.call_args.kwargs["follow_denoise"], False)
+        p.denoise_action.trigger()
+        self.assertFalse(p.maps)
+        p.shape.setCurrentIndex(p.shape.findData("circle"))
+        self.assertIsNone(p.state["follow_reference"])
+        self.assertFalse(p.follow.isVisible())
+
+    def test_keyboard_can_toggle_follow_after_reopening_a_job(self):
+        p = self.panel
+        p.apply_settings(p.settings())
+        self._wait(lambda: p.info is not None and not p.preview_pending)
+        p.follow.setFocus()
+        QTest.keyClick(p.follow, Qt.Key_Space)
+        self.assertTrue(p.follow.isChecked())
+        self.assertEqual(p.state["follow_reference"], p._displayed_index)
+        self.assertEqual(p.transport.speed, 0)
+        QTest.keyClick(p.follow, Qt.Key_Space)
+        self.assertFalse(p.follow.isChecked())
+        self.assertIsNone(p.state["follow_reference"])
+        self.assertEqual(p.transport.speed, 0)
+
+    def test_saved_linear_follow_measurement_can_use_source_relative_negative_coordinate(self):
+        from workspace_job import validate_angular_sources
+        state = dict(self.panel.settings(), ring=[1., 40., 12., 22.], follow_reference=0,
+                     projection="xy", linear_measurements={"x": [[[2, -5.], [4, 11.]]], "y": []})
+        validate_angular_sources({"angular_motion": state})
+        with self.assertRaises(ValueError):
+            validate_angular_sources({"angular_motion": dict(state, follow_reference=None)})
+        state["linear_measurements"]["x"][0][0][1] = -1000.
+        with self.assertRaises(ValueError):
+            validate_angular_sources({"angular_motion": state})
 
     def test_full_width_navigators_separate_preview_from_transport(self):
         self._analyze()

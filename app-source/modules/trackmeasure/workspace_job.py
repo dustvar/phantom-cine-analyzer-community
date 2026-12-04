@@ -249,6 +249,8 @@ def validate_angular_sources(payload):
         last = state['last'] if state['last'] is not None else md.ImageCount - 1
         if max(state['position'], state['first'], last) >= md.ImageCount:
             raise ValueError('Saved angular frame is outside the Cine.')
+        if state['follow_reference'] is not None and state['follow_reference'] >= md.ImageCount:
+            raise ValueError('Saved annulus reference frame is outside the Cine.')
         region = selected_region(state)
         if region:
             validate_region(region, md.ImWidth, md.ImHeight)
@@ -257,7 +259,8 @@ def validate_angular_sources(payload):
                 for frame, coordinate in line:
                     if frame >= md.ImageCount:
                         raise ValueError('Saved streak measurement is outside the Cine.')
-                    if axis in ('x', 'y') and coordinate > (md.ImWidth if axis == 'x' else md.ImHeight):
+                    if (axis in ('x', 'y') and state['follow_reference'] is None
+                            and coordinate > (md.ImWidth if axis == 'x' else md.ImHeight)):
                         raise ValueError('Saved pixel coordinate is outside the Cine.')
     payload['angular_motion'] = active
     payload['angular_motion_sources'] = others

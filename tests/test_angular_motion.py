@@ -5,10 +5,11 @@ import struct
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
-from angular_motion import Annulus, MAX_SAMPLES, measure_rotation, overview_step, sample_indices, scan_annulus
+from angular_motion import Annulus, MAX_SAMPLES, measure_rotation, overview_step, sample_indices, scan_annulus, scan_region
 from cine_metadata import CineHandler
 from test_cine_metadata import write_cine
 
@@ -115,6 +116,89 @@ class AngularMotionTests(unittest.TestCase):
         self.assertIn('unreadable', m.warning)
         with self.assertRaisesRegex(ValueError, 'any frame'):
             scan_annulus(self.path,self.ring,5,5)
+
+    def test_registered_profiles_keep_reference_axes_and_blank_failed_locks(self):
+        # A known translation isolates the registration-to-sampling interface.
+        reference = 5
+        y, x = np.mgrid[:self.height, :self.width]
+        for i, offset in enumerate(self.offsets):
+            dx, dy = i - reference, reference - i
+            frame = ((3 * (x-dx) + 5 * (y-dy)) % 225).astype(np.uint8)
+            frame[0, 0] = i
+            self.data[offset+8:offset+8+frame.size] = frame[::-1].tobytes()
+        self.path.write_bytes(self.data)
+        region = {"shape": "annulus", "geometry": [62., 53., 15., 34.]}
+
+        def estimate(frame, hint):
+            i = int(frame[0, 0])
+            return None if i == 8 else (i-reference, reference-i)
+
+        for projection in ("rotation", "xy"):
+            expected = scan_region(self.path, region, projection, reference, reference)
+            progress = []
+            with patch("angular_motion_follow.AnnulusFollower") as make_tracker:
+                make_tracker.return_value.estimate.side_effect = estimate
+                maps = scan_region(self.path, region, projection, 0, 10, 2, follow_reference=reference, follow_denoise=False,
+                                   progress=lambda n, total: progress.append(n))
+                self.assertEqual(make_tracker.call_args.args[0][0, 0], reference)
+            self.assertEqual(progress, [1, 2, 3, 4, 5, 6])
+            for axis, result in maps.items():
+                self.assertTrue(np.isnan(result.centers[4]).all())
+                self.assertTrue(np.isnan(result.intensity[4]).all())
+                self.assertIn("lock unavailable", result.warning)
+                for row, i in enumerate(result.indices):
+                    if i != 8:
+                        np.testing.assert_array_equal(result.centers[row], [62+i-reference, 53+reference-i])
+                        np.testing.assert_allclose(result.intensity[row], expected[axis].intensity[0], atol=.05)
+                np.testing.assert_array_equal(result.coordinates, expected[axis].coordinates)
+
+    def test_denoised_registration_keeps_original_per_frame_brightness(self):
+        # Averaging may stabilize the measured center. A one-frame flash must
+        # still appear on just that frame in the brightness map.
+        y, x = np.ogrid[:self.height, :self.width]
+        for i, offset in enumerate(self.offsets):
+            frame = (16+(x+y)%17+150*(i==6)).astype(np.uint8)
+            if i == 7:
+                frame[:] = 0
+            self.data[offset+8:offset+8+frame.size] = frame[::-1].tobytes()
+        self.path.write_bytes(self.data)
+        with patch("angular_motion_follow.AnnulusFollower") as make_tracker:
+            make_tracker.return_value.estimate.return_value = (np.float64(0.), np.float64(0.))
+            result = scan_annulus(self.path, self.ring, 4, 9, follow_reference=5)
+        fixed = scan_annulus(self.path, self.ring, 4, 9)
+        valid = result.indices != 7
+        np.testing.assert_allclose(result.intensity[valid], fixed.intensity[valid], atol=.05)
+        self.assertTrue(np.isnan(result.centers[~valid]).all())
+        self.assertTrue(np.isnan(result.intensity[~valid]).all())
+        self.assertEqual(result.missing_count, 0)
+
+    def test_translated_ring_uses_only_visible_sectors_at_each_frame(self):
+        region = {"shape": "annulus", "geometry": [1., 48., 12., 22.]}
+        with patch("angular_motion_follow.AnnulusFollower") as make_tracker:
+            make_tracker.return_value.estimate.return_value = (36., 0.)
+            result = scan_region(self.path, region, "rotation", 0, 1, follow_reference=0, follow_denoise=False)["rotation"]
+        self.assertTrue(np.isnan(result.intensity[0, 170:190]).all())
+        np.testing.assert_allclose(result.intensity[1], 40.)
+        with self.assertRaisesRegex(ValueError, "reference frame"):
+            scan_region(self.path, region, "rotation", 0, 1, follow_reference=self.count)
+
+    def test_linear_follow_recovers_annulus_initially_outside_frame(self):
+        # A horizontal intensity ramp makes any asymmetric clipping measurable
+        # in the vertical profile through the center of the ring.
+        frame = np.tile(np.arange(self.width, dtype=np.uint8), (self.height, 1))
+        for offset in self.offsets:
+            self.data[offset+8:offset+8+frame.size] = frame[::-1].tobytes()
+        self.path.write_bytes(self.data)
+        region = {"shape": "annulus", "geometry": [1., 48., 12., 22.]}
+        for dx in (36., 35.5):
+            with self.subTest(dx=dx), patch("angular_motion_follow.AnnulusFollower") as make:
+                make.return_value.estimate.return_value = (dx, 0.)
+                maps = scan_region(self.path, region, "xy", 0, 1, follow_reference=0, follow_denoise=False)
+            x, y = maps["x"], maps["y"]
+            np.testing.assert_array_equal(x.coordinates, np.arange(-21, 24))
+            self.assertTrue(np.isnan(x.intensity[0, x.coordinates < 0]).all())
+            np.testing.assert_allclose(x.intensity[1], x.coordinates + dx)
+            self.assertEqual(y.intensity[1, y.coordinates == 48].item(), 1. + dx)
 
     def test_cancel_during_scan_and_size_limits(self):
         cancel = threading.Event()

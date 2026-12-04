@@ -1,8 +1,8 @@
 """Project the brightness inside a selected region onto angle or image position over time.
 
 Angles are measured in the displayed image plane, clockwise from the right.
-Each row uses the same sampling geometry and intensity scale. Only the current
-source region and the selected rows of the angle–time map are retained.
+Each row uses the same reference geometry and intensity scale. An optional
+translation aligns annular samples with the housing in each source frame.
 """
 
 from concurrent.futures import CancelledError
@@ -40,6 +40,7 @@ class AngularMap:
     missing_count: int
     warning: str
     axis: str = "rotation"
+    centers: np.ndarray | None = None  # Measured source (x, y) per sampled frame.
 
     @property
     def coordinates(self):
@@ -177,6 +178,21 @@ def measure_rotation(t1, angle1, t2, angle2):
     return ((angle2-angle1) / 360.) / (t2-t1)
 
 
+def _bilinear(image, x, y):
+    height, width = image.shape
+    if max(width, height, *x.shape) < 32767:
+        return cv2.remap(image, x, y, cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_REPLICATE).astype(np.float32, copy=False)
+    # OpenCV remap uses signed 16-bit coordinates internally.
+    x = np.clip(x, 0, width - 1)
+    y = np.clip(y, 0, height - 1)
+    x0, y0 = x.astype(np.int32), y.astype(np.int32)
+    x1, y1 = np.minimum(x0 + 1, width - 1), np.minimum(y0 + 1, height - 1)
+    fx, fy = x - x0, y - y0
+    return ((1 - fy) * ((1 - fx) * image[y0, x0] + fx * image[y0, x1])
+            + fy * ((1 - fx) * image[y1, x0] + fx * image[y1, x1]))
+
+
 class _RingSampler:
     """Precomputed area-weighted quadrature, with bilinear source sampling.
 
@@ -214,8 +230,8 @@ class _RingSampler:
         right = math.ceil(xs[valid].max())+1
         bottom = math.ceil(ys[valid].max())+1
         self.roi = (left, top, right-left, bottom-top)
-        self.map_x = np.ascontiguousarray(np.clip(xs-left, 0, right-left-1), dtype=np.float32)
-        self.map_y = np.ascontiguousarray(np.clip(ys-top, 0, bottom-top-1), dtype=np.float32)
+        self.map_x = np.ascontiguousarray(xs-left, dtype=np.float32)
+        self.map_y = np.ascontiguousarray(ys-top, dtype=np.float32)
 
         self.pixel_mask = None
         if contains is not None:
@@ -235,18 +251,16 @@ class _RingSampler:
             raise ValueError('The selected shape contains no visible angular samples.')
 
     def _resample(self, region):
-        height, width = region.shape
-        if max(width, height) < 32767:
-            samples = cv2.remap(region, self.map_x, self.map_y, cv2.INTER_LINEAR,
-                                borderMode=cv2.BORDER_REPLICATE).astype(np.float32, copy=False)
-        else:
-            # OpenCV's remap uses signed 16-bit source coordinates internally.
-            x0, y0 = self.map_x.astype(np.int32), self.map_y.astype(np.int32)
-            x1, y1 = np.minimum(x0+1, width-1), np.minimum(y0+1, height-1)
-            fx, fy = self.map_x-x0, self.map_y-y0
-            samples = ((1-fy)*((1-fx)*region[y0,x0]+fx*region[y0,x1]) +
-                       fy*((1-fx)*region[y1,x0]+fx*region[y1,x1]))
-        return samples
+        return _bilinear(region, self.map_x, self.map_y)
+
+    def moving_profile(self, frame, offset):
+        x = self.map_x + (self.roi[0] + offset[0])
+        y = self.map_y + (self.roi[1] + offset[1])
+        valid = (x >= 0) & (x <= frame.shape[1] - 1) & (y >= 0) & (y <= frame.shape[0] - 1)
+        samples = np.where(valid, _bilinear(frame, x, y), 0)
+        totals = samples.reshape(self.sample_shape).sum(axis=(0, 2), dtype=np.float64)
+        counts = valid.reshape(self.sample_shape).sum(axis=(0, 2))
+        return np.divide(totals, counts, out=np.full_like(totals, np.nan), where=counts > 0)
 
     def profile(self, region):
         _, _, width, height = self.roi
@@ -336,31 +350,95 @@ class _RegionMask:
         return valid & self.mask[np.clip(iy, 0, h - 1), np.clip(ix, 0, w - 1)]
 
 
+def _linear_coordinates(start, length, bins):
+    if length < 2:
+        raise ValueError("Enlarge the region to include at least two pixels along each selected axis.")
+    count = min(length, bins)
+    return start - 0.5 + (np.arange(count) + 0.5) * length / count
+
+
+def _linear_groups(offsets, length, bins):
+    return np.minimum(bins - 1, ((offsets + 0.5) * bins / length).astype(int))
+
+
 class _LinearSampler:
     def __init__(self, mask, axis, bins):
         x, y, w, h = mask.roi
         start, length = (x, w) if axis == "x" else (y, h)
-        if length < 2:
-            raise ValueError(
-                "Enlarge the region to include at least two pixels along each selected axis."
-            )
-        n = min(length, bins)
-        self.coordinates = start - 0.5 + (np.arange(n) + 0.5) * length / n
-        self.groups = np.minimum(n - 1, ((np.arange(length) + 0.5) * n / length).astype(int))
+        self.coordinates = _linear_coordinates(start, length, bins)
+        n = len(self.coordinates)
+        self.groups = _linear_groups(np.arange(length), length, n)
         self.mask = mask.mask
         self.axis = 0 if axis == "x" else 1
         self.weights = np.bincount(self.groups, self.mask.sum(axis=self.axis), minlength=n)
         self.all_valid = self.mask.all()
 
     def profile(self, frame):
-        totals = np.sum(
-            frame, axis=self.axis, where=True if self.all_valid else self.mask, dtype=np.float64
-        )
+        totals = np.sum(frame, axis=self.axis, where=True if self.all_valid else self.mask,
+                        dtype=np.float64)
         sums = np.bincount(self.groups, totals, minlength=len(self.coordinates))
         return np.divide(sums, self.weights, out=np.full_like(sums, np.nan), where=self.weights > 0)
 
 
-def _samplers(region, projection, w, h, bins):
+class _MovingLinearAnnulus:
+    """Keep bins fixed in the reference frame; intersect the moving ring with each image."""
+    def __init__(self, geometry, axes, bins):
+        self.cx, self.cy, self.inner, self.outer = geometry
+        self.left, self.right = math.ceil(self.cx - self.outer), math.floor(self.cx + self.outer)
+        self.top, self.bottom = math.ceil(self.cy - self.outer), math.floor(self.cy + self.outer)
+        self.width = self.right - self.left + 1
+        self.height = self.bottom - self.top + 1
+        self.coordinates = {
+            axis: _linear_coordinates(self.left, self.width, bins) if axis == "x"
+            else _linear_coordinates(self.top, self.height, bins) for axis in axes
+        }
+
+    def profiles(self, frame, offset):
+        dx, dy = map(float, offset)
+        h, w = frame.shape
+        left = max(self.left, math.ceil(-dx))
+        right = min(self.right, math.floor(w - 1 - dx))
+        top = max(self.top, math.ceil(-dy))
+        bottom = min(self.bottom, math.floor(h - 1 - dy))
+        sums = {a: np.zeros(len(c)) for a, c in self.coordinates.items()}
+        weights = {a: np.zeros_like(s) for a, s in sums.items()}
+        if left <= right and top <= bottom:
+            xs = np.arange(left, right + 1)
+            # A ring in a wide, shallow image can be far taller than the image itself.
+            # Work only on the visible intersection and bound 2D scratch arrays to a strip.
+            strip_height = max(1, 512 * 1024 // len(xs))
+            x2 = (xs - self.cx) ** 2
+            if "x" in sums:
+                xgroups = _linear_groups(xs - self.left, self.width, len(sums["x"]))
+            for y0 in range(top, bottom + 1, strip_height):
+                ys = np.arange(y0, min(y0 + strip_height, bottom + 1))
+                radius2 = (ys[:, None] - self.cy) ** 2 + x2
+                mask = (radius2 >= self.inner**2) & (radius2 <= self.outer**2)
+                if dx.is_integer() and dy.is_integer():
+                    image_y, image_x = y0 + int(dy), left + int(dx)
+                    pixels = frame[image_y:image_y + len(ys), image_x:image_x + len(xs)]
+                else:
+                    # OpenCV preserves the input dtype. Convert the small interpolation
+                    # neighborhood to float to retain fractional brightness in integer Cines.
+                    x0, sy = math.floor(left + dx), math.floor(y0 + dy)
+                    patch = frame[sy:math.ceil(ys[-1] + dy) + 1, x0:math.ceil(right + dx) + 1]
+                    x, y = np.broadcast_arrays((xs + dx - x0).astype(np.float32),
+                                               (ys[:, None] + dy - sy).astype(np.float32))
+                    pixels = _bilinear(patch.astype(np.float32, copy=False), x, y)
+                for axis, totals in sums.items():
+                    if axis == "x":
+                        reduce_axis, groups = 0, xgroups
+                    else:
+                        reduce_axis = 1
+                        groups = _linear_groups(ys - self.top, self.height, len(totals))
+                    brightness = np.sum(pixels, axis=reduce_axis, where=mask, dtype=np.float64)
+                    totals += np.bincount(groups, brightness, minlength=len(totals))
+                    weights[axis] += np.bincount(groups, mask.sum(axis=reduce_axis), minlength=len(totals))
+        return {a: np.divide(s, weights[a], out=np.full_like(s, np.nan), where=weights[a] > 0)
+                for a, s in sums.items()}
+
+
+def _samplers(region, projection, w, h, bins, *, moving=False):
     if not isinstance(bins, Integral) or not 12 <= bins <= 720:
         raise ValueError("Choose between 12 and 720 position bins.")
     if projection not in PROJECTIONS:
@@ -379,18 +457,90 @@ def _samplers(region, projection, w, h, bins):
             sampler = _RingSampler(ring, w, h, bins, contains=mask.contains)
             clipped = mask.clipped
         return sampler.roi, clipped, {"rotation": (sampler.angle_degrees, sampler)}
+    axes = ("x", "y") if projection == "xy" else (projection,)
+    if moving and shape == "annulus":
+        sampler = _MovingLinearAnnulus(g, axes, bins)
+        return None, False, {axis: (sampler.coordinates[axis], sampler) for axis in axes}
     mask = _RegionMask(region, w, h)
     columns = {}
-    for axis in ("x", "y") if projection == "xy" else (projection,):
+    for axis in axes:
         sampler = _LinearSampler(mask, axis, bins)
         columns[axis] = sampler.coordinates, sampler
     return mask.roi, mask.clipped, columns
 
 
+class _AnnulusScan:
+    """Apply the housing translation in source-pixel coordinates."""
+
+    def __init__(self, source, region, reference, denoise, cancel):
+        from angular_motion_context import HousingContext
+        from angular_motion_follow import AnnulusFollower
+
+        if region["shape"] != "annulus":
+            raise ValueError("Choose an annulus to follow the housing.")
+        if isinstance(reference, bool) or not isinstance(reference, Integral) or not 0 <= reference < source.count:
+            raise ValueError("Select a reference frame inside the Cine.")
+        self.reference = int(reference)
+        self.full_roi = (0, 0, source.width, source.height)
+        self.frame = source.read_roi(self.reference, self.full_roi)
+        geometry = region["geometry"]
+        self.context = HousingContext(source, geometry, cancel) if denoise else None
+        reference_frame = self.frame
+        if self.context is not None:
+            reference_frame, _ = self.context.view(self.reference, self.frame, (0., 0.))
+            if reference_frame is None:
+                raise ValueError("Choose a reference frame with visible housing detail.")
+            geometry = self.context.geometry
+        self.follower = AnnulusFollower(reference_frame, geometry)
+        self.center = np.array(region["geometry"][:2])
+        self.radius = region["geometry"][-1]
+        self.hint = (0., 0.)
+        self.clipped = False
+
+    def rows(self, indices):
+        # Work outward from the reference. Each direction starts with its own hint.
+        split = int(np.searchsorted(indices, self.reference))
+        for rows in (range(split, len(indices)), range(split - 1, -1, -1)):
+            self.hint = (0., 0.)
+            yield from rows
+
+    def sample(self, source, index, samplers, maps, row):
+        if index == self.reference:
+            frame, offset = self.frame, (0., 0.)
+        else:
+            frame = source.read_roi(index, self.full_roi)
+            if self.context is None:
+                offset = self.follower.estimate(frame, hint=self.hint)
+            else:
+                view, shift = self.context.view(index, frame, self.hint)
+                if view is None:
+                    return None
+                scale = self.context.scale
+                offset = self.follower.estimate(view, hint=(self.hint-shift)*scale)
+                if offset is not None:
+                    offset = shift + np.asarray(offset)/scale
+            if offset is None:
+                return None
+        # Keep scalar arithmetic on float32 OpenCV maps in their native dtype.
+        offset = (float(offset[0]), float(offset[1]))
+        self.hint = offset
+        center = self.center + offset
+        h, w = frame.shape
+        self.clipped |= bool(min(center[0], center[1], w-1-center[0], h-1-center[1]) < self.radius)
+        if "rotation" in samplers:
+            maps["rotation"][row] = samplers["rotation"][1].moving_profile(frame, offset)
+        else:
+            sampler = next(iter(samplers.values()))[1]
+            for axis, profile in sampler.profiles(frame, offset).items():
+                maps[axis][row] = profile
+        return center
+
+
 def scan_region(
-    path, region, projection, first, last, step=1, *, bins=360, cancel=None, progress=None
+    path, region, projection, first, last, step=1, *, bins=360, cancel=None, progress=None,
+    follow_reference=None, follow_denoise=True,
 ):
-    """Project source brightness onto each chosen axis in one pass through the Cine."""
+    """Measure source brightness for each sampled frame, optionally relative to a moving center."""
     indices = sample_indices(first, last, step)
     if cancel is not None and cancel.is_set():
         raise CancelledError()
@@ -399,37 +549,54 @@ def scan_region(
         if last >= source.count:
             raise ValueError("The frame range extends beyond the recording.")
         region = validate_region(region, source.width, source.height)
-        roi, clipped, samplers = _samplers(region, projection, source.width, source.height, bins)
+        roi, clipped, samplers = _samplers(region, projection, source.width, source.height, bins,
+                                            moving=follow_reference is not None)
         times, time_source, timing_issue = _sample_times(source, indices)
         notes = [timing_issue] if timing_issue else []
-        if clipped:
-            notes.append(
-                "Part of the region lies outside the image. Empty bins have no brightness value."
-            )
         maps = {
             key: np.full((len(indices), len(coords)), np.nan, np.float32)
             for key, (coords, _) in samplers.items()
         }
-        missing = 0
-        for row, index in enumerate(indices):
+        follow = None
+        centers = None
+        if follow_reference is not None:
+            follow = _AnnulusScan(source, region, follow_reference, follow_denoise, cancel)
+            centers = np.full((len(indices), 2), np.nan, dtype=np.float32)
+        missing = lost = 0
+        rows = follow.rows(indices) if follow else range(len(indices))
+        for completed, row in enumerate(rows, 1):
+            index = int(indices[row])
             if cancel is not None and cancel.is_set():
                 raise CancelledError()
             try:
-                pixels = source.read_roi(int(index), roi)
-                if pixels.shape != (roi[3], roi[2]):
-                    raise ValueError("Frame dimensions changed.")
-                for key, (_, sampler) in samplers.items():
-                    maps[key][row] = sampler.profile(pixels)
+                if follow:
+                    center = follow.sample(source, index, samplers, maps, row)
+                    if center is None:
+                        lost += 1
+                    else:
+                        centers[row] = center
+                else:
+                    pixels = source.read_roi(index, roi)
+                    if pixels.shape != (roi[3], roi[2]):
+                        raise ValueError("Frame dimensions changed.")
+                    for key, (_, sampler) in samplers.items():
+                        maps[key][row] = sampler.profile(pixels)
             except (OSError, ValueError, cv2.error, struct.error):
                 missing += 1
                 for arr in maps.values():
                     arr[row] = np.nan
             if progress is not None:
-                progress(row + 1, len(indices))
+                progress(completed, len(indices))
         if cancel is not None and cancel.is_set():
             raise CancelledError()
         if missing == len(indices):
             raise ValueError("Could not read brightness values for any frame in this range.")
+        if clipped or (follow and follow.clipped):
+            notes.append("Part of the region lies outside the image. Empty bins have no brightness value.")
+        if lost:
+            if lost + missing == len(indices):
+                raise ValueError("No housing lock in this range. Choose a reference with clearer housing detail.")
+            notes.append(f"Housing lock unavailable on {lost:,} sampled frame(s). Those rows are blank.")
         if missing:
             notes.append(f"{missing:,} unreadable frame(s) are blank.")
         return {
@@ -443,6 +610,7 @@ def scan_region(
                 missing,
                 " ".join(notes),
                 key,
+                centers,
             )
             for key in samplers
         }
@@ -450,11 +618,13 @@ def scan_region(
         source.close()
 
 
-def scan_annulus(path, annulus, first, last, step=1, *, bins=360, cancel=None, progress=None):
+def scan_annulus(path, annulus, first, last, step=1, *, bins=360, cancel=None, progress=None,
+                 follow_reference=None, follow_denoise=True):
     """Backward-compatible angular profile for an annular region."""
     if not isinstance(annulus, Annulus):
         raise ValueError("Choose a center and two finite ring radii.")
     shape = {"shape": "annulus", "geometry": [annulus.cx, annulus.cy, annulus.inner, annulus.outer]}
     return scan_region(
-        path, shape, "rotation", first, last, step, bins=bins, cancel=cancel, progress=progress
+        path, shape, "rotation", first, last, step, bins=bins, cancel=cancel, progress=progress,
+        follow_reference=follow_reference, follow_denoise=follow_denoise,
     )["rotation"]

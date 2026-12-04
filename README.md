@@ -10,9 +10,14 @@ keys, or private build credentials are included in this repository.
 
 ## What changed
 
-- **Angular Motion (1.15.13 beta).** Select an annulus, circle, square, rectangle,
+- **Angular Motion (1.15.14 beta).** Select an annulus, circle, square, rectangle,
   or freehand region on the source image. Inspect brightness by angle, horizontal
-  position, vertical position, or both image axes. The upper chart shows sampled
+  position, vertical position, or both image axes. For a drifting annulus, position
+  the ring on a frame with visible housing detail, enable **Follow annulus**, and
+  analyze. The sampled center moves with the housing while the radii stay fixed.
+  The **Ref** menu lets you switch off nearby-frame averaging for faster changes.
+  Brightness always comes from the individual Cine frame. Frames without a reliable
+  match appear as gaps. The upper chart shows sampled
   brightness. The lower chart colors coherent local streaks by their apparent
   direction and slope. It compares possible paths over several samples to follow a
   broad or flickering ridge. Strong matches appear brighter and weaker matches fade.
@@ -228,7 +233,7 @@ Development requires access to the pyphantom helper packages listed in
 `environment.yml`. The native build uses the versions in
 `packaging/runtime-requirements.txt`.
 
-The native Mac app is at 1.15.13. The Windows x64 packaging notes describe the
+The native Mac app is at 1.15.14. The Windows x64 packaging notes describe the
 previously prepared portable build (1.14.3). See [startup and Windows portability](docs/STARTUP_AND_WINDOWS.md) for
 runtime requirements, per-user settings, packaging and validation limits.
 

@@ -9,6 +9,7 @@ from angular_motion import region_center, validate_region
 from camera_comparator_ui import ImageView
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QLabel
 
 HINTS = {
     "annulus": "Click to place the center. Drag either edge to resize the ring.",
@@ -25,6 +26,15 @@ class RegionView(ImageView):
     def __init__(self):
         super().__init__()
         self.region = None
+        self.editable = True
+        self.lock_label = QLabel(self)
+        self.lock_label.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.lock_label.setStyleSheet(
+            "QLabel { color: #e8ebee; background: #22262c; padding: 2px 5px; }"
+            'QLabel[unmatched="true"] { color: #ffd49c; }'
+        )
+        self.lock_label.move(4, 4)
+        self.lock_label.hide()
         self._original = self._action = self._press = None
         self.message = "Open a Cine to select a region."
         self.setAccessibleName("Source footage and sampling region")
@@ -42,6 +52,20 @@ class RegionView(ImageView):
         self.region = deepcopy(region)
         self.setToolTip(HINTS[region["shape"]] if region else "")
         self.update()
+
+    def show_region(self, region, *, label="", editable=True):
+        self.set_region(region)
+        self.editable = editable
+        if label != self.lock_label.text():
+            self.lock_label.setText(label)
+            self.lock_label.setProperty("unmatched", label == "Lock lost")
+            self.lock_label.style().unpolish(self.lock_label)
+            self.lock_label.style().polish(self.lock_label)
+            self.lock_label.adjustSize()
+        self.lock_label.setVisible(bool(label))
+        if label and (region is None or not editable):
+            self.setToolTip("Use the Ref button to edit the ring on its reference frame.")
+            self.unsetCursor()
 
     def _source_xy(self, pos):
         box = self.image_rect()
@@ -86,6 +110,7 @@ class RegionView(ImageView):
     def mousePressEvent(self, event):
         if (
             event.button() != Qt.LeftButton
+            or not self.editable
             or self.image is None
             or self.region is None
             or not self.image_rect().contains(event.position())
@@ -148,7 +173,7 @@ class RegionView(ImageView):
         self.update()
 
     def mouseMoveEvent(self, event):
-        if self.image is None or self.region is None:
+        if self.image is None or self.region is None or not self.editable:
             return
         x, y = self._source_xy(event.position())
         if self._action is not None:
@@ -236,5 +261,6 @@ class RegionView(ImageView):
                 p.drawLine(pt + QPointF(-5, 0), pt + QPointF(5, 0))
                 p.drawLine(pt + QPointF(0, -5), pt + QPointF(0, 5))
         p.setBrush(QColor("#99edcd"))
-        for pt in handles:
-            p.drawEllipse(pt, 3.0, 3.0)
+        if self.editable:
+            for pt in handles:
+                p.drawEllipse(pt, 3.0, 3.0)

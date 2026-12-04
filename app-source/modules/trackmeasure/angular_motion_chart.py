@@ -468,11 +468,18 @@ class AngularChart(QWidget):
         p = self._point(event.position().x(), event.position().y())
         if p is None:
             return
+        axis = self._axis_at(event.position().y())
+        channel = self.maps[axis]
+        if self.mode == "measure" and channel.centers is not None:
+            _, brightness = self._sample_value(channel, *p)
+            if not np.isfinite(brightness):
+                self.setToolTip("Choose a streak on a frame with a measured brightness value.")
+                return
         if self.first_point is None:
             self.first_point = p
-            self.first_axis = self._axis_at(event.position().y())
+            self.first_axis = axis
         elif self.mode == "measure" and self.first_point[0] != p[0]:
-            if self._axis_at(event.position().y()) != self.first_axis:
+            if axis != self.first_axis:
                 self.setToolTip("Finish the measurement in the same axis lane.")
                 return
             pair = [list(self.first_point), list(p)]
@@ -513,12 +520,16 @@ class AngularChart(QWidget):
         span = end - start
         self.center_view((start + end) / 2 - distance * span / self.plot_rect().width(), span)
 
+    @staticmethod
+    def _sample_value(channel, frame, coord):
+        row = int(np.searchsorted(channel.indices, frame))
+        rawcoord = coord % 360 if channel.axis == "rotation" else coord
+        col = int(np.abs(channel.coordinates - rawcoord).argmin())
+        return row, channel.intensity[row, col]
+
     def reading(self, axis, frame, coord, *, seconds=None):
         channel = self.maps[axis]
-        row = int(np.searchsorted(channel.indices, frame))
-        rawcoord = coord % 360 if axis == "rotation" else coord
-        col = int(np.abs(channel.coordinates - rawcoord).argmin())
-        value = channel.intensity[row, col]
+        row, value = self._sample_value(channel, frame, coord)
         reading = f"{value:.4g}" if np.isfinite(value) else "unavailable"
         unit = "°" if axis == "rotation" else " px"
         return f"Frame {frame + channel.first_native:,} · {duration_text(channel.times[row])} · {coord:.1f}{unit} · brightness {reading}"

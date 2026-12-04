@@ -3,7 +3,7 @@
 from concurrent.futures import CancelledError
 from copy import deepcopy
 from dataclasses import dataclass
-from math import isfinite
+from math import ceil, floor, isfinite
 from pathlib import Path
 import csv
 import os
@@ -16,6 +16,7 @@ from PySide6.QtCore import QSignalBlocker, QThread, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -61,6 +62,8 @@ def default_angular_settings():
         last=None,
         ring=None,
         region=None,
+        follow_reference=None,
+        follow_denoise=True,
         projection="rotation",
         sampling="overview",
         measurements=[],
@@ -111,9 +114,20 @@ def validate_angular_settings(state):
             v["ring"], v["region"] = region["geometry"], None
         else:
             v["ring"], v["region"] = None, region
+    if v["follow_reference"] is not None and (
+        not index(v["follow_reference"]) or not v["path"] or v["ring"] is None
+    ):
+        raise ValueError("An annulus lock needs a reference frame and a ring.")
+    if type(v["follow_denoise"]) is not bool:
+        raise ValueError("Invalid annulus averaging setting.")
     if not isinstance(v["linear_measurements"], dict) or set(v["linear_measurements"]) != {"x", "y"}:
         raise ValueError("Invalid X/Y measurements.")
     for axis, pairs in dict(rotation=v["measurements"], **v["linear_measurements"]).items():
+        low, high = 0, 720 if axis == "rotation" else float("inf")
+        if axis != "rotation" and v["follow_reference"] is not None:
+            center = v["ring"][0 if axis == "x" else 1]
+            outer = v["ring"][3]
+            low, high = ceil(center - outer) - 0.5, floor(center + outer) + 0.5
         if not isinstance(pairs, list):
             raise ValueError("Invalid streak measurements.")
         for pair in pairs:
@@ -125,8 +139,7 @@ def validate_angular_settings(state):
                     and len(p) == 2
                     and index(p[0])
                     and number(p[1])
-                    and p[1] >= 0
-                    and (axis != "rotation" or p[1] <= 720)
+                    and low <= p[1] <= high
                     for p in pair
                 )
                 or pair[0][0] == pair[1][0]
@@ -207,6 +220,8 @@ class ScanJob(QThread):
                 s["first"],
                 self.last,
                 self.step,
+                follow_reference=s["follow_reference"],
+                follow_denoise=s["follow_denoise"],
                 cancel=self.cancel,
                 progress=report,
             )
@@ -243,6 +258,8 @@ class MapCSVJob(QThread):
                 suffix=".tmp",
             ) as f:
                 headings = ["native_frame", "capture_time_s"]
+                if first_map.centers is not None:
+                    headings.extend(("annulus_center_x_px", "annulus_center_y_px"))
                 for axis, m in maps.items():
                     suffix = "deg_CW" if axis == "rotation" else axis + "_px"
                     headings.extend(f"{coord:g}_{suffix}" for coord in m.coordinates)
@@ -257,6 +274,7 @@ class MapCSVJob(QThread):
                         [
                             first_map.indices[block] + first_map.first_native,
                             first_map.times[block],
+                            *([first_map.centers[block]] if first_map.centers is not None else []),
                             *(m.intensity[block] for m in maps.values()),
                         ]
                     )
@@ -278,6 +296,7 @@ class AngularMotionPanel(QWidget):
         self.state = default_angular_settings()
         self.remembered = {}
         self.maps = {}
+        self._displayed_index = None
         self._follow_cursor = True
         self.worker = self.scan = self.export_job = self.info = None
         self.ticket = self.version = 0
@@ -338,6 +357,35 @@ class AngularMotionPanel(QWidget):
             selectors.addWidget(field, row, 1)
         selectors.setColumnStretch(1, 1)
         preview.addLayout(selectors)
+
+        follow_row = QHBoxLayout()
+        self.follow = QCheckBox("Follow annulus")
+        self.follow.setToolTip(
+            "Pin the ring to this frame and follow the surrounding hardware during analysis. "
+            "The radii stay fixed. X and Y are measured in reference-frame coordinates."
+        )
+        self.follow.toggled.connect(self._follow_changed)
+        follow_row.addWidget(self.follow)
+        follow_row.addStretch()
+        self.reference_button = QToolButton()
+        self.reference_button.setAccessibleName("Annulus reference frame")
+        self.reference_button.setToolTip("Return to the reference frame to edit the ring.")
+        self.reference_button.setPopupMode(QToolButton.MenuButtonPopup)
+        self.reference_button.clicked.connect(self._go_to_reference)
+        reference_menu = QMenu(self.reference_button)
+        self.repin_action = reference_menu.addAction("Use displayed frame as reference", self._repin)
+        self.denoise_action = reference_menu.addAction("Average nearby frames")
+        self.denoise_action.setCheckable(True)
+        self.denoise_action.setChecked(True)
+        self.denoise_action.setToolTip(
+            "Locate the ring using a centered average of up to 25 source frames. Brightness is "
+            "measured on each original frame. Turn this off when the housing moves rapidly."
+        )
+        reference_menu.setToolTipsVisible(True)
+        self.denoise_action.toggled.connect(self._denoise_changed)
+        self.reference_button.setMenu(reference_menu)
+        follow_row.addWidget(self.reference_button)
+        preview.addLayout(follow_row)
 
         self.view = RegionView()
         self.view.setMinimumSize(120, 100)
@@ -558,6 +606,40 @@ class AngularMotionPanel(QWidget):
         self._mode_changed()
         self._invalidate()
 
+    def _follow_changed(self, checked):
+        self.transport.pause()
+        self.state["follow_reference"] = self._displayed_index if checked else None
+        if checked and self._displayed_index is not None and self._displayed_index != self.state["position"]:
+            self.seek(self._displayed_index)
+        self._invalidate_region()
+
+    def _denoise_changed(self, checked):
+        self.state["follow_denoise"] = checked
+        self._invalidate_region()
+
+    def _invalidate_region(self):
+        self.state["measurements"] = []
+        self.state["linear_measurements"] = {"x": [], "y": []}
+        self._invalidate()
+
+    def _go_to_reference(self):
+        reference = self.state["follow_reference"]
+        if reference is not None:
+            self.transport.pause()
+            self.seek(reference)
+
+    def _repin(self):
+        if self._displayed_index is None or self._displayed_index == self.state["follow_reference"]:
+            return
+        self.transport.pause()
+        if self.view.region is not None:
+            x, y = self.view.region["geometry"][:2]
+            if not (0 <= x <= self.info.width - 1 and 0 <= y <= self.info.height - 1):
+                self.status.setText("Choose a reference frame with the center inside the image.")
+                return
+            self.state["ring"] = list(self.view.region["geometry"])
+        self._follow_changed(True)
+
     def _set_region(self, region):
         if region == selected_region(self.state):
             return
@@ -565,10 +647,8 @@ class AngularMotionPanel(QWidget):
             self.state["ring"], self.state["region"] = region["geometry"], None
         else:
             self.state["ring"], self.state["region"] = None, region
-        self.state["measurements"] = []
-        self.state["linear_measurements"] = {"x": [], "y": []}
-        self._sync_region()
-        self._invalidate()
+            self.state["follow_reference"] = None
+        self._invalidate_region()
         if not region["geometry"]:
             self.status.setText(HINTS[region["shape"]])
 
@@ -578,7 +658,41 @@ class AngularMotionPanel(QWidget):
         with QSignalBlocker(self.shape):
             self.shape.setCurrentIndex(self.shape.findData(shape))
         self.region_help.setToolTip(HINTS[shape])
-        self.view.set_region(region)
+        reference = self.state["follow_reference"]
+        with QSignalBlocker(self.follow):
+            self.follow.setChecked(reference is not None)
+        with QSignalBlocker(self.denoise_action):
+            self.denoise_action.setChecked(self.state["follow_denoise"])
+        self.follow.setVisible(shape == "annulus")
+        self.reference_button.setVisible(reference is not None and self.info is not None)
+        if reference is None or self._displayed_index is None:
+            self.view.show_region(region)
+            return
+        index = self._displayed_index
+        self.reference_button.setText(f"Ref {reference + self.info.first:,}")
+        self.repin_action.setEnabled(index != reference)
+        if index == reference:
+            self.view.show_region(region, label="Reference frame")
+            return
+        self.region_help.setToolTip(
+            "Return to the reference frame with Ref to edit the annulus. "
+            "Use the arrow beside Ref to pin it to the displayed frame."
+        )
+        motion = next(iter(self.maps.values()), None)
+        if motion is None:
+            self.view.show_region(None, label="Analyze to follow")
+        elif index < motion.indices[0] or index > motion.indices[-1]:
+            self.view.show_region(None, label="Outside analyzed range")
+        else:
+            row = int(np.searchsorted(motion.indices, index))
+            if motion.indices[row] != index:
+                self.view.show_region(None, label="Unsampled frame")
+            elif motion.centers is None or not np.all(np.isfinite(motion.centers[row])):
+                self.view.show_region(None, label="Lock lost")
+            else:
+                x, y = motion.centers[row]
+                ring = [float(x), float(y), *region["geometry"][2:]]
+                self.view.show_region({"shape": "annulus", "geometry": ring}, label="Following", editable=False)
 
     def settings(self):
         return deepcopy(self.state)
@@ -647,12 +761,12 @@ class AngularMotionPanel(QWidget):
         with QSignalBlocker(self.contrast):
             self.contrast.setCurrentIndex(0 if state["stretch"] else 1)
         self.info = None
+        self._displayed_index = None
         self.ticket += 1
         self.preview_pending = False
         if self.worker:
             self.worker.submit(self.ticket, None, 0)
         self.view.image = None
-        self._sync_region()
         self.view.message = "Opening Cine…" if state["path"] else "Open a Cine to select a region."
         self.view.update()
         self._clear_maps()
@@ -689,13 +803,15 @@ class AngularMotionPanel(QWidget):
         first_load = self.info is None
         self.preview_pending = False
         self.info = info
+        self._displayed_index = index
         self.state["position"] = index
         self.view.set_gray(pixels)
         if first_load:
             if selected_region(self.state) is None:
                 self.state["ring"] = default_region("annulus", info.width, info.height)["geometry"]
-            self._sync_region()
             self._sync_bounds()
+        if first_load or self.state["follow_reference"] is not None:
+            self._sync_region()
         self._sync_frame()
         self._controls()
         if self.auto_restore and not self.scan and self.isVisible():
@@ -710,6 +826,8 @@ class AngularMotionPanel(QWidget):
         if ticket == self.ticket and not self.closing:
             self.preview_pending = False
             self.info = None
+            self._displayed_index = None
+            self._sync_region()
             self.transport.pause()
             self.view.image = None
             self.view.message = message
@@ -794,6 +912,7 @@ class AngularMotionPanel(QWidget):
 
     def _clear_maps(self):
         self.maps = {}
+        self._sync_region()
         self.chart.set_map(None)
         self.direction_chart.set_map(None)
 
@@ -860,6 +979,7 @@ class AngularMotionPanel(QWidget):
             if job.result is not None and not job.cancel.is_set():
                 self.state["analyzed"] = True
                 self.maps = job.result
+                self._sync_region()
                 self.chart.position = self.state["position"]
                 self.chart.set_maps(self.maps, lines=self._lines())
                 self.direction_chart.set_maps(self.maps, streaks=job.streaks)
@@ -945,6 +1065,8 @@ class AngularMotionPanel(QWidget):
             self.range_button,
             self.full,
             self.sampling,
+            self.follow,
+            self.reference_button,
         ):
             w.setEnabled(ready and not running)
         self.source.setEnabled(not running and self.source.count() > 0)

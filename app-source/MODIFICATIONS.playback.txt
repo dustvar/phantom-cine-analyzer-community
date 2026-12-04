@@ -612,3 +612,6 @@ Camera Control 1.14.21
   bands that broaden or flicker. Line opacity reflects support in the footage.
 - Hover along a line between recorded samples to inspect the slope of that
   segment where it appears.
+
+1.15.14 Beta — Follow annulus
+Angular Motion can register the annulus to housing detail at a reference frame. The preview and brightness projections use the measured center for each sampled frame. Uncertain matches appear as gaps.
