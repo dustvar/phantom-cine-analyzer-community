@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from PySide6.QtCore import QPoint, QRect, QTimer, Qt
+from PySide6.QtCore import QPoint, QPointF, QRect, QTimer, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QGroupBox, QMessageBox, QPushButton, QScrollArea, QStyle,
                                QStyleOptionGroupBox, QStyleOptionSlider)
@@ -355,6 +355,42 @@ class CameraControlPanelTests(unittest.TestCase):
         p.connect_button.click()
         self.wait(lambda: p.view.image is not None)
         self.assertEqual(p.brightness_button.text(), 'Linear')
+        self.assertFalse(any(c in ('apply', 'arm', 'trigger', 'csr') for c, _ in self.calls))
+
+    def test_orientation_menu_works_paused_and_persists_into_resumed_preview(self):
+        self.start()
+        p = self.panel
+        view = p.view
+        p.preview_button.click()
+        self.wait(lambda: ('stop_preview', None) in self.calls)
+        frame = view.pixels
+        original = frame.copy()
+        self.assertTrue(view.orientation_button.isVisible())
+        menu = view.orientation_button.menu()
+
+        def select():
+            action = view.rotate_right_action
+            QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
+
+        QTimer.singleShot(30, select)
+        QTest.mouseClick(view.orientation_button, Qt.LeftButton)
+
+        def direction():
+            return view.mapFromScene(QPointF(60, 25)) - view.mapFromScene(QPointF(20, 25))
+
+        self.assertEqual(direction().x(), 0)
+        self.assertGreater(direction().y(), 0)
+        self.assertFalse(p.preview_on)
+        self.assertIs(view.pixels, frame)
+        np.testing.assert_array_equal(view.pixels, original)
+        p.preview_button.click()
+        self.wait(lambda: view.pixels is not frame)
+        self.assertEqual(direction().x(), 0)
+        self.assertGreater(direction().y(), 0)
+        self.assertEqual(view.pixels.shape, frame.shape)
+        view.reset_orientation_action.trigger()
+        self.assertGreater(direction().x(), 0)
+        self.assertEqual(direction().y(), 0)
         self.assertFalse(any(c in ('apply', 'arm', 'trigger', 'csr') for c, _ in self.calls))
 
     def test_trigger_position_sends_once_on_mouse_release_and_supports_keyboard_steps(self):

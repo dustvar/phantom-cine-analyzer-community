@@ -3,8 +3,8 @@ import math
 import sys
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QFrame, QGraphicsScene, QGraphicsView, QHBoxLayout, QToolButton
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QTransform
+from PySide6.QtWidgets import QFrame, QGraphicsScene, QGraphicsView, QHBoxLayout, QMenu, QToolButton
 
 
 GUIDE_NAMES = ('Off', 'Crosshair', 'Thirds grid')
@@ -236,11 +236,81 @@ class LiveInspectionView(InspectionView):
         self.setBackgroundBrush(QColor('#0c1016'))
         self.setMouseTracking(True)
         self.bar = InspectionBar(self, 'Live camera')
+        self._rotation = 0
+        self.orientation_button = QToolButton(self.bar)
+        self.orientation_button.setAccessibleName('Live preview orientation')
+        self.orientation_button.setFixedHeight(22)
+        self.orientation_button.setStyleSheet(
+            'QToolButton { padding: 0 4px; } QToolButton::menu-indicator { width: 0px; }'
+        )
+        self.orientation_button.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(self.orientation_button)
+        self.orientation_button.setMenu(menu)
+        self.rotate_left_action = menu.addAction('Rotate left 90°', lambda: self._turn(-90))
+        self.rotate_right_action = menu.addAction('Rotate right 90°', lambda: self._turn(90))
+        self.rotate_180_action = menu.addAction('Rotate 180°', lambda: self._turn(180))
+        menu.addSeparator()
+        self.flip_horizontal_action = menu.addAction('Flip horizontally')
+        self.flip_vertical_action = menu.addAction('Flip vertically')
+        for flip in (self.flip_horizontal_action, self.flip_vertical_action):
+            flip.setCheckable(True)
+            flip.triggered.connect(self._orient_preview)
+        menu.addSeparator()
+        self.reset_orientation_action = menu.addAction('Reset orientation', self._reset_orientation)
+        self.bar.layout().addWidget(self.orientation_button)
+        self._size_orientation_button()
+        self._reset_orientation()
         self.bar.hide()
         self.last_pan = None
 
+    def _size_orientation_button(self):
+        button = self.orientation_button
+        button.setText('Rotate / Flip ▾')
+        button.setFixedWidth(button.sizeHint().width())
+        if self.bar.sizeHint().width() + 2 * self.bar.x() > self.viewport().width():
+            button.setText('↻')
+            button.setFixedWidth(28)
+        self.bar.adjustSize()
+
+    def _turn(self, degrees):
+        self._rotation = (self._rotation + degrees) % 360
+        # A quarter turn carries the displayed reflections onto the opposite axes.
+        if degrees % 180:
+            horizontal, vertical = self.flip_horizontal_action, self.flip_vertical_action
+            was_horizontal = horizontal.isChecked()
+            horizontal.setChecked(vertical.isChecked())
+            vertical.setChecked(was_horizontal)
+        self._orient_preview()
+
+    def _reset_orientation(self):
+        self._rotation = 0
+        self.flip_horizontal_action.setChecked(False)
+        self.flip_vertical_action.setChecked(False)
+        self._orient_preview()
+
+    def _orient_preview(self):
+        horizontal = self.flip_horizontal_action.isChecked()
+        vertical = self.flip_vertical_action.isChecked()
+        center = self.mapToScene(self.viewport().rect().center())
+        self.setTransform(QTransform.fromScale(-1 if horizontal else 1, -1 if vertical else 1)
+                          .rotate(self._rotation))
+        if not self.sceneRect().isEmpty():
+            self.fitInView(self.sceneRect(), Qt.KeepAspectRatio)
+            if self._view_zoom > 1.:
+                self.scale(self._view_zoom, self._view_zoom)
+                self.centerOn(center)
+        self.reset_orientation_action.setEnabled(bool(self._rotation or horizontal or vertical))
+        orientation = [f'{self._rotation}°']
+        if horizontal:
+            orientation.append('flipped horizontally')
+        if vertical:
+            orientation.append('flipped vertically')
+        self.orientation_button.setToolTip('Rotate or flip the live preview · ' + ', '.join(orientation))
+        self.viewport().update()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._size_orientation_button()
         if self._view_zoom > 1. and not self.sceneRect().isEmpty():
             # Keep magnification relative to Fit when a panel opens or the window resizes.
             center = self.mapToScene(self.viewport().rect().center())

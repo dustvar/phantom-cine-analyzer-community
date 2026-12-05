@@ -615,3 +615,6 @@ Camera Control 1.14.21
 
 1.15.14 Beta — Follow annulus
 Angular Motion can register the annulus to housing detail at a reference frame. The preview and brightness projections use the measured center for each sampled frame. Uncertain matches appear as gaps.
+
+1.15.15 Beta — Camera preview orientation
+Rotate the Camera Control monitor in quarter turns or flip it horizontally or vertically. The same controls work while the preview is paused.

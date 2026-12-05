@@ -32,6 +32,9 @@ keys, or private build credentials are included in this repository.
   The left rail puts Calibrate in its own Setup section above analysis and measurement.
   Info, Adjust and the tracking inspector open from the header and close with a second click.
   The Settings menu contains interface color and help.
+- **Camera preview orientation (1.15.15 beta).** In Camera Control, use **Rotate / Flip**
+  to rotate the live image in quarter turns, flip it horizontally or vertically, or reset
+  the view. You can adjust a paused preview too. The camera records in its original orientation.
 - **Camera monitor (1.15.6 beta).** Each camera connection opens in **Linear**, which maps
   signal proportionally to display brightness. Click **Auto** to set the curve from the
   frame on screen. That curve holds until you change it or click Auto again. Choosing Auto or a preset opens
@@ -233,7 +236,7 @@ Development requires access to the pyphantom helper packages listed in
 `environment.yml`. The native build uses the versions in
 `packaging/runtime-requirements.txt`.
 
-The native Mac app is at 1.15.14. The Windows x64 packaging notes describe the
+The native Mac app is at 1.15.15. The Windows x64 packaging notes describe the
 previously prepared portable build (1.14.3). See [startup and Windows portability](docs/STARTUP_AND_WINDOWS.md) for
 runtime requirements, per-user settings, packaging and validation limits.
 
