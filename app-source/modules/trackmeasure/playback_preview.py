@@ -6,7 +6,8 @@ from PySide6.QtCore import QElapsedTimer
 
 from cine_metadata import CineHandler
 from playback_frames import PlaybackFrameBuffer
-from viewer_timeline import copy_index, copy_offset, copy_options
+from simplemeas_tools import HYBRID_TRACKING_METHOD
+from viewer_timeline import Timeline, copy_index, copy_offset, copy_options
 
 
 @dataclass
@@ -15,6 +16,7 @@ class PreparedFrame:
     image: object
     metadata: object
     original_source: bool
+    trigger_seconds: float | None = None
 
 
 class PlaybackPreviewMixin:
@@ -91,28 +93,84 @@ class PlaybackPreviewMixin:
         if getattr(self, '_preview_buffer', None) is not None:
             self._preview_buffer.clear()
 
+    def _preview_source(self, frame, viewer):
+        """Map the edited timeline to the source and settings used to produce its pixels."""
+        path = self.vm.cine_path
+        settings = self.vm.image_settings_snapshot()
+        ci, offset, original_source = 0, 0, True
+        if viewer:
+            edit = self.vm.viewer_edit
+            ci = copy_index(edit, frame)
+            offset = copy_offset(edit, ci)
+            if ci:
+                source = edit['copies'][ci].get('source_path')
+                path = source or path
+                original_source = not source
+                settings = copy_options(edit, ci).get('image_settings')
+        return path, settings, ci, offset, original_source
+
+    def _smooth_playback_changed(self, path, first, last):
+        self._stop_playback()
+        self._viewer_preview_time = None
+        if first is not None and self._has_viewer_edit():
+            current_path, _, _, offset, _ = self._preview_source(self.frame_slider.value(), True)
+            if current_path == path:
+                self.frame_slider.setValue(offset + first)
+
+    def _smooth_transport_plan(self, step=1):
+        controller = getattr(self, 'smooth_playback', None)
+        if controller is None:
+            return None
+        path, settings, _, offset, _ = self._preview_source(self.frame_slider.value(), True)
+        cache = controller.lookup(path, None, settings)
+        if cache is None:
+            return None
+        # A local viewing range has its own transport clock. The timeline/export
+        # selection and saved edit remain available when preparation is cleared.
+        first, last = offset + cache.first, offset + cache.last
+        edit = self.vm.viewer_edit
+        peak_fps = max((section['fps'] for section in edit['sections'] if section['keep']
+                        and section['start'] <= last and section['end'] >= first), default=30)
+        screen = self.screen()
+        refresh = screen.refreshRate() if screen else 0
+        if not math.isfinite(refresh) or refresh < 1:
+            refresh = 60.0
+        # The export cadence is independent of the Viewer display. Preserve
+        # wall-clock speed through fast sections by sampling at screen refresh.
+        cadence = min(refresh, max(1.0, peak_fps * abs(step)))
+        return Timeline(dict(edit, output_fps=cadence), first, last)
+
+    def _requires_native_geometry(self, ci):
+        # Text/crop handles and track locations are specified in source pixels.
+        # Ordinary playback can draw a compact pixmap at its native scene size.
+        options = copy_options(self.vm.viewer_edit, ci)
+        return (self._crop_edit_active() or options.get('texts') or
+                any(options.get(k, {}).get('enabled') for k in ('overlay', 'camera_overlay', 'track_fade')) or
+                any(tile.isVisible() for tile in self._preview_tiles.values()) or
+                (self._show_edge_detection and any(
+                    track.get('enabled') and track.get('tpl_rng_enable') and
+                    track.get('tracking_method') == HYBRID_TRACKING_METHOD
+                    for track in self.vm.track_data.values())))
+
     def _prepare_preview(self, frames, viewer, *, prefetch_only=False):
-        """Request frames in presentation order. Nothing here opens files or waits for IO."""
+        """Read a prepared frame locally or request source frames from the background buffer."""
         if not self._buffer_playback:
             return True
         buffer = self._preview_buffer
         frame = frames[0]
-        path = self.vm.cine_path
-        settings = self.vm.image_settings_snapshot()
-        local_frames = frames
-        original_source = True
-        if viewer:
-            edit = self.vm.viewer_edit
-            ci = copy_index(edit, frame)
-            if ci:
-                options = copy_options(edit, ci)
-                source_path = edit['copies'][ci].get('source_path')
-                path = source_path or path
-                original_source = not source_path
-                settings = options.get('image_settings')
-            offset = copy_offset(edit, ci)
-            local_frames = [position - offset for position in frames if copy_index(edit, position) == ci]
+        path, settings, ci, offset, original_source = self._preview_source(frame, viewer)
+        local = frame - offset
         try:
+            smooth = getattr(self, 'smooth_playback', None) if viewer else None
+            cache = smooth.lookup(path, local, settings) if smooth is not None else None
+            if cache is not None:
+                if not prefetch_only:
+                    image = cache.get(local, native_size=bool(self._requires_native_geometry(ci)))
+                    self._prepared_frame = PreparedFrame(None, image, cache.metadata, original_source,
+                                                         cache.time_from_trigger(local))
+                return True
+            local_frames = ([position - offset for position in frames
+                             if copy_index(self.vm.viewer_edit, position) == ci] if viewer else frames)
             buffer.request(path, local_frames, settings)
             if prefetch_only:
                 return True
@@ -149,7 +207,9 @@ class PlaybackPreviewMixin:
         status = getattr(self._preview_buffer, 'status', None)
         ready, wanted = status() if status is not None else (0, 0)
         message = f'Display {fps:.1f} fps'
-        if wanted:
+        if getattr(self, '_active_smooth_plan', None) is not None:
+            message += ' · Smooth Playback'
+        elif wanted:
             message += f' · buffer {ready}/{wanted}'
         if getattr(self, '_showing_buffering', False):
             message += ' · waiting for drive / processing'

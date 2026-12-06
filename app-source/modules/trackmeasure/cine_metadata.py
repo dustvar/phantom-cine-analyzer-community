@@ -299,9 +299,9 @@ class CineHandler(BaseCineHandler):
                 +(block[:,0].astype(np.int64)-first_fraction)/2**32)
         return result
 
-    def capture_timestamps_from_trigger(self):
+    def capture_timestamps_from_trigger(self, indices=None):
         """Read capture minus trigger using integer TIME64 parts before converting."""
-        relative = self.relative_capture_timestamps()
+        relative = self.relative_capture_timestamps(indices)
         if relative is None:
             return None
         fraction, seconds = struct.unpack_from('<II', self._mmap, self._timestamp_block_info['offset'])

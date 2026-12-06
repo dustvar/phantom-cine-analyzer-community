@@ -218,7 +218,7 @@ class ViewerSequenceMixin:
         frame=self._viewer_frame() if active else context.get('_viewer_frame',context['_active_frame'])
         ci=copy_index(edit,frame);options=copy_options(edit,ci)
         visual=self._visual_timeline(edit)
-        plan=self._viewer_timeline() if active else visual.plan
+        plan=(self._active_smooth_plan or self._viewer_timeline()) if active else visual.plan
         if not plan.parts:return image
         seconds=self._viewer_preview_time if active else None
         if seconds is None or plan.sample(seconds)[0]!=frame:seconds=plan.time_for_source(frame)

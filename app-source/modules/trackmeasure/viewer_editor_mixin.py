@@ -17,6 +17,7 @@ from viewer_transition_ui import TransitionDialog
 class ViewerEditorMixin(PlaybackPreviewMixin, ViewerSequenceMixin):
     def _create_editor_controls(self):
         self._viewer_plan_cache = None
+        self._active_smooth_plan = None
         self._viewer_preview_time = None
         self._overlay_drag_state = None
         self.timeline_button = QPushButton('Speed && Effects')
@@ -210,7 +211,7 @@ class ViewerEditorMixin(PlaybackPreviewMixin, ViewerSequenceMixin):
         self.section_timeline.set_frame(frame)
         if self._playback_active:self.timeline_viewport.ensureVisible(round(self.section_timeline._frame_x(frame)),28,40,0)
         self.editor_panel.set_frame(frame)
-        plan = self._viewer_timeline()
+        plan = self._active_smooth_plan or self._viewer_timeline()
         if not plan.parts:
             self.editor_panel.status.setText('All sections in this In/Out range are skipped.')
             return
@@ -290,7 +291,8 @@ class ViewerEditorMixin(PlaybackPreviewMixin, ViewerSequenceMixin):
             return False
         self.editor_panel.crop_edit_button.setChecked(False)
         self.editor_panel._commit_text()
-        plan = self._viewer_timeline()
+        self._active_smooth_plan = self._smooth_transport_plan(step)
+        plan = self._active_smooth_plan or self._viewer_timeline()
         if not plan.frame_count or not step:
             self._stop_playback()
             self.status_bar.setText('Include a section in the clip to preview it.')
@@ -341,7 +343,7 @@ class ViewerEditorMixin(PlaybackPreviewMixin, ViewerSequenceMixin):
     def _advance_viewer_edit_playback(self):
         if self.current_tool != self.viewer_tool or not self._has_viewer_edit():
             return False
-        plan = self._viewer_timeline()
+        plan = self._active_smooth_plan or self._viewer_timeline()
         if not plan.parts:
             self._stop_playback()
             return True

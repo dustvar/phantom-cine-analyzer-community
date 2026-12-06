@@ -618,3 +618,6 @@ Angular Motion can register the annulus to housing detail at a reference frame. 
 
 1.15.15 Beta — Camera preview orientation
 Rotate the Camera Control monitor in quarter turns or flip it horizontally or vertically. The same controls work while the preview is paused.
+
+1.15.16 Beta — Smooth Playback
+Prepare a range of Viewer frames on local storage for playback from slow external drives. The range defaults to the full Cine and can be adjusted independently of the export trim.

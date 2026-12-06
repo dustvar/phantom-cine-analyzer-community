@@ -48,8 +48,9 @@ class ViewerScrubber(QSlider):
     markerPreview = Signal(int, int)
     margin = 14
 
-    def __init__(self):
+    def __init__(self, *, range_only=False):
         super().__init__(Qt.Orientation.Horizontal)
+        self.range_only = range_only
         self.clip_range = ClipRange(self)
         self.viewer_mode = False
         self._marker = None
@@ -115,6 +116,8 @@ class ViewerScrubber(QSlider):
             for arm_y in (y-1, y+11):
                 line(tint, 2.5, x, arm_y, x+direction*5, arm_y)
             line(tint, 2.5, x, y-1, x, y+11)
+        if self.range_only:
+            return
         head = self._x(self.sliderPosition())
         painter.setBrush(QColor('#f5f8fb'))
         painter.setPen(QPen(QColor('#202a34'), 1))
@@ -130,6 +133,14 @@ class ViewerScrubber(QSlider):
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         self._marker = self._marker_at(event.position())
         self._press_x = event.position().x()
+        if self.range_only and self._marker is None:
+            lower, upper = self._marks()
+            frame = self._frame(self._press_x)
+            self._marker = 'in' if abs(frame - lower) < abs(frame - upper) else 'out'
+            self._start_frame = frame
+            self._drag_marker(self._press_x)
+            event.accept()
+            return
         if self._marker:
             self._start_frame = self._marks()[0 if self._marker == 'in' else 1]
             self.markerPressed.emit()

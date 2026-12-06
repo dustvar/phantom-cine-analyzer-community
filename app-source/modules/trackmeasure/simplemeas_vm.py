@@ -637,10 +637,17 @@ class SimpleMeasVM(QObject):
                     self.track_fig_calculations()
                 self.new_track_data.emit(self.track_data, self.active_object)
 
+    @property
+    def showing_smooth_preview(self):
+        displayed = self._displayed_raw
+        return displayed is not None and displayed[0] is self.transformed_img and displayed[1] is None
+
     def update_mouse_pos_cb(self, mouse_pos, clear=False):
         if not clear:
             self.mouse_pos = f"Coordinates:\n{(round(mouse_pos[0], 2), round(mouse_pos[1], 2))}"
-            if self.transformed_img is not None:
+            if self.showing_smooth_preview:
+                self.pixel_val = "RAW: Pause to inspect"
+            elif self.transformed_img is not None:
                 displayed = self._displayed_raw
                 raw = (displayed[1] if displayed is not None and displayed[0] is self.transformed_img
                        else self.cine_handler.get_img(self.active_frame))
@@ -655,7 +662,7 @@ class SimpleMeasVM(QObject):
             self.pixel_val = 'RAW:\nN/A'
 
     def graph_mouse_motion_cb(self, mouse_pos):
-        if self.cine_handler.cine_loaded:
+        if self.cine_handler.cine_loaded and not self.showing_smooth_preview:
             self.zoom_pos = mouse_pos
             self._draw_frame(self._magnifier, current_point=self.zoom_pos)
     
@@ -937,13 +944,18 @@ class SimpleMeasVM(QObject):
         """Publish the frame decoded by the playback worker through the usual overlays."""
         self.transformed_img = prepared.image
         self._displayed_raw = (prepared.image, prepared.raw)
-        if prepared.original_source:
+        if prepared.raw is not None and prepared.original_source:
             # Keep the foreground reader's one-frame cache aligned for ROI tools
             # and paused inspection, without reading the same frame a second time.
             self.cine_handler.frame_i = self.active_frame
             self.cine_handler.img = prepared.raw
         self.draw_frame.emit(self._graph, prepared.image, prepared.metadata.RealBPP, prepared.metadata.CFA, None)
-        self._update_frame_annotations()
+        if prepared.raw is None:
+            seconds = prepared.trigger_seconds
+            self.time_from_trigger = 'N/A' if seconds is None else f'{round(seconds * 1e6, 2)} μs'
+            self._draw_overlays()
+        else:
+            self._update_frame_annotations()
 
     def draw_all(self, points=None):
         self._displayed_raw = None
@@ -1051,7 +1063,8 @@ class SimpleMeasVM(QObject):
        
     def _draw_overlays(self, points=None):
         if self.cine_handler.cine_loaded:
-            self._refresh_template(self.active_object)
+            if not self.showing_smooth_preview:
+                self._refresh_template(self.active_object)
             if self.active_tool:
                 if self.active_tool == self._active_track_tool:
                     self.active_tool.draw_all()

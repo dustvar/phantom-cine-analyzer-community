@@ -1,4 +1,5 @@
 """Video-first layout with a resizable plot and compact floating playback."""
+from smooth_playback_ui import SmoothPlaybackController
 from shiboken6 import isValid
 from PySide6.QtCore import Qt,QTimer,QSignalBlocker,QPoint,QEvent
 from PySide6.QtWidgets import (QWidget,QFrame,QVBoxLayout,QHBoxLayout,QGridLayout,
@@ -115,6 +116,9 @@ class WorkspaceLayoutMixin:
         self.video_tools_back.clicked.connect(self._return_to_video_tools)
         self.video_tools_back.hide()
         actions_row.addWidget(self.video_tools_back)
+        self.smooth_playback = SmoothPlaybackController(self)
+        actions_row.addWidget(self.smooth_playback.button)
+        self.smooth_playback.button.hide()
         actions_row.addWidget(self.transport_toggle)
         self._seek_arrangement = None
         self._arrange_seek_bar('single')
@@ -173,6 +177,8 @@ class WorkspaceLayoutMixin:
         self.vm.new_track_data.connect(self._sync_video_layout)
         self.vm.workspace_changed.connect(self._sync_video_layout)
         self.analysis_tools_bg.buttonClicked.connect(self._sync_video_layout)
+        self.group_playback.toggle.toggled.connect(self._sync_video_layout)
+        self.video_selector.currentIndexChanged.connect(self._sync_video_layout)
         self._sync_motion_filter()
 
     def eventFilter(self,obj,event):
@@ -204,6 +210,7 @@ class WorkspaceLayoutMixin:
         if hasattr(self,'setup_area'):
             self.setup_area.setVisible(guided or busy);self.run_panel.setVisible(busy)
         viewer=self.current_tool is self.viewer_tool and not guided
+        self.smooth_playback.sync(viewer)
         self.frame_slider.set_viewer_mode(viewer)
         self.viewer_controls.setVisible(viewer and self.timeline_toggle.isChecked())
         self.timeline_toggle.setText('Hide timeline' if self.timeline_toggle.isChecked() else 'Show timeline')

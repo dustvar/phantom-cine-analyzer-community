@@ -87,6 +87,76 @@ class PlaybackPreviewsTest(TestCase):
             self.vm.update_mouse_pos_cb((10, 20))
             self.assertIn('RAW: 9', self.vm.pixel_val)
 
+    def test_smooth_range_uses_local_pixels_and_keeps_export_trim_and_raw_inspection(self):
+        w = self.window
+        w.clip_range.setValues(11, 18)
+        source = self.vm.cine_handler
+        settings = self.vm.image_settings_snapshot()
+        reads = []
+        def read(index, *, native_size):
+            reads.append(index)
+            self.assertFalse(native_size)
+            return np.full((60, 80), 17 + index, dtype=np.uint8)
+        cache = SimpleNamespace(first=4, last=9, metadata=source.metadata, get=read,
+                                time_from_trigger=lambda index: (.003 * index) - .200,
+                                matches=lambda path, opts: path == self.vm.cine_path and opts == settings)
+        controller = w.smooth_playback
+        controller.cache, controller.handler, controller.base_metadata = cache, source, source.metadata
+        self.addCleanup(setattr, controller, 'cache', None)
+        w._smooth_playback_changed(self.vm.cine_path, 4, 9)
+        self.assertEqual(w.frame_slider.value(), 4)
+        with patch.object(source, 'get_img', side_effect=AssertionError('Decoded source pixels during prepared playback')):
+            w.forward_play_button.click()
+            self.at(34)
+            self.assertEqual(reads[-1], 5)
+            self.assertEqual(w.frame_slider.value(), 5)
+            self.assertTrue(self.vm.showing_smooth_preview)
+            self.assertEqual(self.vm.time_from_trigger, '-185000.0 μs')
+            self.assertEqual(w.graph._image_item.pixmap().width(), 80)
+            self.assertEqual((w.graph.xMax, w.graph.yMax), (320, 240))
+            self.assertEqual(w.graph.sceneRect().width(), 320)
+            self.vm.update_mouse_pos_cb((275, 165))
+            self.vm.graph_mouse_motion_cb((275, 165))
+            self.assertIn('Pause', self.vm.pixel_val)
+            w.reverse_faster_button.click()
+            self.at(1000)
+            self.assertEqual(w.frame_slider.value(), 4)
+            self.assertFalse(w._playback_active)
+        self.app.processEvents()
+        self.assertFalse(self.vm.showing_smooth_preview)
+        self.assertEqual(self.vm.transformed_img.shape, (240, 320))
+        self.vm.update_mouse_pos_cb((275, 165))
+        self.assertIn('RAW: 55000', self.vm.pixel_val)
+        self.assertEqual((w.clip_range.lowerValue(), w.clip_range.upperValue()), (11, 18))
+        self.assertEqual(self.vm.viewer_edit['selection'], [11, 18])
+        self.assertEqual(w._viewer_timeline().sample(0)[0], 11)
+        self.assertEqual(self.buffer.requests, [])
+
+    def test_prepared_display_uses_screen_refresh_independently_of_export(self):
+        w = self.window
+        handler = self.vm.cine_handler
+        edit = self.vm.viewer_edit
+        edit['sections'][0]['fps'] = 60.0
+        export_fps = edit['output_fps']
+        cache = SimpleNamespace(first=0, last=19, metadata=handler.metadata,
+                                get=lambda index, **kwargs: np.full((60, 80), index, dtype=np.uint8),
+                                time_from_trigger=lambda index: None)
+        screen = SimpleNamespace(refreshRate=lambda: 120.0)
+        with patch.object(w.smooth_playback, 'lookup', return_value=cache), patch.object(w, 'screen', return_value=screen):
+            w.forward_play_button.click()
+            self.assertEqual(w._active_smooth_plan.output_fps, 60.0)
+            self.at(17)
+            self.assertEqual(w.frame_slider.value(), 1)
+            self.at(34)
+            self.assertEqual(w.frame_slider.value(), 2)
+            w.forward_faster_button.click()
+            self.assertEqual(w._active_smooth_plan.output_fps, 120.0)
+            w.pause_button.click()
+            with patch.object(w, 'screen', return_value=None):
+                self.assertEqual(w._smooth_transport_plan(-4).output_fps, 60.0)
+        self.assertEqual(edit['output_fps'], export_fps)
+        self.assertEqual(w._viewer_timeline().output_fps, 30.0)
+
     def test_read_failure_does_not_move_playhead_or_repeat(self):
         self.window.forward_play_button.click()
         self.buffer.error = OSError('External volume disconnected')

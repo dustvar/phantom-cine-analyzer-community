@@ -1904,7 +1904,8 @@ class MainWindow(TrackingDataEditMixin, OrientationMixin, GuidedTrackingMixin, W
             event.ignore()
             return
         if not all((self.bos_panel.shutdown(), self.overlay_panel.shutdown(), self.comparator_panel.shutdown(),
-                    self.event_finder.shutdown(), self.camera_control.shutdown(), self.angular_motion_panel.shutdown())):
+                    self.event_finder.shutdown(), self.camera_control.shutdown(), self.angular_motion_panel.shutdown(),
+                    self.smooth_playback.close())):
             self.status_bar.setText('Finishing active work before closing…')
             QTimer.singleShot(100, self.close)
             event.ignore()
@@ -3310,6 +3311,11 @@ class MainWindow(TrackingDataEditMixin, OrientationMixin, GuidedTrackingMixin, W
     def _stop_playback(self):
         was_playing = getattr(self, '_playback_active', False)
         self._playback_active = False
+        if getattr(self, '_active_smooth_plan', None) is not None:
+            self._active_smooth_plan = None
+            self._viewer_preview_time = None
+        if was_playing and self.vm is not None and self.vm.showing_smooth_preview:
+            QTimer.singleShot(0, self, self._restore_smooth_original)
         if hasattr(self, 'group_playback'):
             self.group_playback.stop()
         self._clear_preview_buffer()
@@ -3321,6 +3327,11 @@ class MainWindow(TrackingDataEditMixin, OrientationMixin, GuidedTrackingMixin, W
         # pause button's visual response.
         if was_playing and self.vm is not None:
             QTimer.singleShot(0, self, self._refresh_object_previews)
+
+    def _restore_smooth_original(self):
+        if (not self._playback_active and self.vm is not None and self.vm.showing_smooth_preview
+                and self.vm.cine_handler.cine_loaded):
+            self._redraw_selected_frame()
 
     def _pause_playback(self):
         self._stop_playback()
@@ -4906,14 +4917,22 @@ class MainWindow(TrackingDataEditMixin, OrientationMixin, GuidedTrackingMixin, W
         # then removes the image from the scene after a calibration click.
         graph._image_item = graph.scene().addPixmap(pixmap)
         if current_point is None:
-            graph.scene().setSceneRect(QRectF(pixmap.rect()))
+            width, height = pixmap.width(), pixmap.height()
+            prepared = self._prepared_frame if graph is self.graph else None
+            if prepared is not None and prepared.raw is None:
+                width, height = prepared.metadata.ImWidth, prepared.metadata.ImHeight
+                options = self._current_copy_options()
+                if options.get('rotation', 0) % 180:
+                    width, height = height, width
+                graph._image_item.setTransform(QTransform.fromScale(width / pixmap.width(), height / pixmap.height()))
+            graph.scene().setSceneRect(QRectF(0, 0, width, height))
             if getattr(graph, '_view_zoom', 1.0) <= 1.0:
                 if hasattr(graph, 'reset_view_zoom'):
                     graph.reset_view_zoom()
                 else:
                     graph.fitInView(graph.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
-            graph.xMax = pixmap.rect().width()
-            graph.yMax = pixmap.rect().height()
+            graph.xMax = width
+            graph.yMax = height
 
         if graph is self.magnifier:
             graph.scene().addLine(0, MINIGRAPH_SIZE/2, MINIGRAPH_SIZE, MINIGRAPH_SIZE/2, pen=QPen(QColor('springgreen')))
