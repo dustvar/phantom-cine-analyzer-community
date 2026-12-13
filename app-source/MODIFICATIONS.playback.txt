@@ -621,3 +621,6 @@ Rotate the Camera Control monitor in quarter turns or flip it horizontally or ve
 
 1.15.16 Beta — Smooth Playback
 Prepare a range of Viewer frames on local storage for playback from slow external drives. The range defaults to the full Cine and can be adjusted independently of the export trim.
+
+1.16.0 Beta — Stereo DIC
+Analyze paired monochrome Cines or TIFFs with a local MATLAB and Ncorr installation. Check the stereo rig, match a speckled region, then compare the camera image and 3D mesh at any pair. Save measurements and available previews as a separate .pcadic result for offline viewing, or export images and CSV data.

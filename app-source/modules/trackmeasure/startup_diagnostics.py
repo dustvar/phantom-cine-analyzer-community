@@ -12,7 +12,7 @@ from app_runtime import APP_VERSION, settings_path
 
 def record_ready(window, started):
     target = Path(os.environ['PCA_STARTUP_TEST_REPORT'])
-    bos_deadline = time.monotonic() + 25
+    panel_deadline = time.monotonic() + 25
     def inspect():
         import numpy
         import cv2
@@ -44,6 +44,16 @@ def record_ready(window, started):
                         raise RuntimeError('Export could not be decoded as six frames')
                 finally:
                     video.release()
+        if os.environ.get('PCA_STARTUP_TEST_DIC') == '1':
+            panel = window.dic_panel
+            measurement = panel.result
+            if window.workflow_stack.currentWidget() is not panel or measurement is None:
+                raise RuntimeError('No stereo surface loaded. '+panel.status.text())
+            panel._seek(measurement.peak)
+            panel.mesh.grab().save(str(target.with_suffix('.mesh.png')))
+            result['dic'] = dict(pairs=measurement.count, peak=measurement.peak+1,
+                                 motion_mm=float(measurement.p95[measurement.peak]),
+                                 triangles=len(measurement.faces(measurement.peak)))
         if os.environ.get('PCA_STARTUP_TEST_BOS') == '1':
             panel = window.bos_panel
             if window.workflow_stack.currentWidget() is not panel or not panel.last_result:
@@ -69,8 +79,12 @@ def record_ready(window, started):
             QTimer.singleShot(150, window.close)
 
     def capture():
+        if (os.environ.get('PCA_STARTUP_TEST_DIC') == '1' and window.dic_panel.busy()
+                and time.monotonic() < panel_deadline):
+            QTimer.singleShot(150, window, capture)
+            return
         if (os.environ.get('PCA_STARTUP_TEST_BOS') == '1' and window.bos_panel.last_result is None
-                and time.monotonic() < bos_deadline):
+                and time.monotonic() < panel_deadline):
             QTimer.singleShot(100, window, capture)
             return
         try:

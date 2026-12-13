@@ -222,6 +222,8 @@ def launch():
     def ready():
         try:
             main_window.vm.init_ui()
+            if cfg.get('dic_path'):
+                main_window._show_dic(path=cfg['dic_path'])
             if cfg.get('job_path'):
                 main_window.request_open_job(cfg['job_path'])
             if isinstance(app, DesktopApplication):
@@ -233,7 +235,9 @@ def launch():
                         return
                     try:
                         incoming = launch_config(documents)
-                        if incoming.get('job_path'):
+                        if incoming.get('dic_path'):
+                            main_window._show_dic(path=incoming['dic_path'])
+                        elif incoming.get('job_path'):
                             main_window.request_open_job(incoming['job_path'])
                         elif incoming.get('cine_paths'):
                             main_window._choose_image(incoming['cine_paths'])

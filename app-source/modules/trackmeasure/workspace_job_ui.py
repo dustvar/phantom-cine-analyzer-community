@@ -35,10 +35,14 @@ class WorkspaceJobMixin:
             button.setAccessibleName(label+' complete job');layout.addWidget(button)
         self.open_job_menu=QMenu(self.open_job_button);self.open_job_button.setMenu(self.open_job_menu)
         self.open_job_action=self.open_job_menu.addAction('Open Job…',lambda:self.open_job_dialog())
+        self.open_job_menu.addAction('Open DIC Result…',lambda:self._show_dic(browse=True))
         self.save_job_menu=QMenu(self.save_job_button);self.save_job_button.setMenu(self.save_job_menu)
         self.save_job_action=self.save_job_menu.addAction('Save Job',lambda:self.save_job_dialog())
         self.save_job_as_action=self.save_job_menu.addAction('Save Job As…',lambda:self.save_job_dialog(save_as=True))
         self.save_job_menu.addSeparator()
+        save_dic=self.save_job_menu.addAction('Save DIC Result…',lambda:self.dic_panel.export())
+        self.save_job_menu.aboutToShow.connect(lambda:save_dic.setEnabled(
+            self.dic_panel.result is not None and not self.dic_panel.busy()))
         from tracking_analysis_export_ui import open_tracking_analysis_export, analysis_export_available
         self.export_tracking_action=self.save_job_menu.addAction('Export Tracking Analysis…',lambda:open_tracking_analysis_export(self))
         self.export_tracking_action.setEnabled(False)
@@ -134,6 +138,7 @@ class WorkspaceJobMixin:
         # Finish short decoder jobs without sharing or closing their readers mid-use.
         self._stop_playback();self.overlay_panel.pause();self.comparator_panel.pause();self.bos_panel.pause()
         self.angular_motion_panel.pause()
+        self.dic_panel.pause()
         if self.event_finder.busy():
             QMessageBox.information(self, 'Open job', 'Finish or cancel the event search before opening another job.')
             return

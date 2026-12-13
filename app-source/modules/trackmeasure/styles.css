@@ -194,3 +194,20 @@ QPushButton#cine_upload_button { min-height: 30px; }
 QPushButton#source_choose[hint="true"], QPushButton#source_choose:hover, QPushButton#cine_upload_button:hover { background: #634572; border-color: #edc2ff; }
 QWidget#eventFinderPanel, QWidget#bos_workspace, QWidget#angular_motion_workspace { background: #16191e; }
 QFrame#eventFinderInspector { border: 1px solid #353940; }
+
+/* Stereo DIC shares the navigation accent, keeping the mesh palette quantitative. */
+QWidget#dicPanel, QDialog#dicRig { background: #12151b; }
+QFrame#dicPane { background: #191d26; border: 1px solid #333b49; }
+QLabel#dicTitle { font-size: 18px; color: #eee8ff; font-weight: 600; }
+QLabel#dicHeading { font-size: 16px; color: #eee8ff; font-weight: 600; }
+QLabel#dicMono { font: 11px Menlo, Consolas, monospace; color: #c4cfe1; }
+QLabel#dicTag { font: bold 11px Menlo, Consolas, monospace; color: #93e5c9; }
+QLabel#dicDim { color: #aeb8ca; font-size: 12px; }
+QLabel#dicReading { color: #e3ceff; font: bold 14px Menlo, Consolas, monospace; padding: 0 6px; }
+QWidget#dicPanel QPushButton, QDialog#dicRig QPushButton { min-width: 15px; padding: 1px 9px; min-height: 26px; }
+QWidget#dicPanel QPushButton[pcaMenu="true"] { padding-right: 24px; }
+QWidget#dicPanel QComboBox, QWidget#dicPanel QSpinBox, QWidget#dicPanel QDoubleSpinBox { min-height: 20px; }
+QCheckBox#dicOriginal { color: #ffcf7d; }
+QCheckBox#dicOriginal::indicator:checked { background: #ffcf7d; border-color: #ffcf7d; }
+QWidget#dicPanel QSplitter::handle { background: #12151b; }
+QWidget#dicPanel QSplitter::handle:hover { background: #493956; }

@@ -398,13 +398,15 @@ class CompactWorkspaceMixin:
             active = self.event_tool
         elif panel is self.angular_motion_panel:
             active = self.angular_motion_tool
+        elif panel is self.dic_panel:
+            active = self.dic_tool
         elif panel is self.bos_panel:
             active = self.bos_tool
         elif panel is self.overlay_panel:
             active = self.overlay_tool
         if active is None:
             active = self.viewer_tool
-        always = (self.camera_control_tool, self.viewer_tool, self.overlay_tool, self.event_tool, self.bos_tool, self.angular_motion_tool)
+        always = (self.camera_control_tool, self.viewer_tool, self.overlay_tool, self.event_tool, self.bos_tool, self.angular_motion_tool, self.dic_tool)
         for button, action in self.mode_actions.items():
             action.setChecked(button is active)
             # Loading a Cine temporarily disables the whole window. The rail

@@ -8,7 +8,7 @@ import shutil
 import sys
 import time
 
-APP_VERSION = '1.15.16'
+APP_VERSION = '1.16.0'
 APP_NAME = 'Phantom Cine Analyzer Additional Features'
 
 
@@ -79,6 +79,8 @@ def launch_config(arguments):
         return {}
     if len(args) == 1 and args[0].lower().endswith('.pcajob'):
         return {'job_path': str(Path(args[0]).resolve())}
+    if len(args) == 1 and args[0].lower().endswith('.pcadic'):
+        return {'dic_path': str(Path(args[0]).resolve())}
     if all(a.lower().endswith('.cine') for a in args):
         if len(args) > 4:
             raise ValueError('Open up to four Cine files at a time.')
@@ -88,4 +90,4 @@ def launch_config(arguments):
         if not isinstance(config, dict):
             raise ValueError('The launch configuration must be a JSON object.')
         return config
-    raise ValueError('Open Cine files, a .pcajob job, or a launcher .json configuration.')
+    raise ValueError('Open Cine files, a .pcajob job, a .pcadic result, or a launcher .json configuration.')

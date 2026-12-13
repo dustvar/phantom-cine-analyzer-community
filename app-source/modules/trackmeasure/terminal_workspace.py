@@ -22,6 +22,8 @@ GLYPHS = {
     'event': [[(2,15),(7,15),(10,6),(13,18),(16,11),(22,11)]],
     'overlay': [[(3,3),(16,3),(16,15),(3,15),(3,3)],[(7,18),(7,21),(21,21),(21,8),(19,8)]],
     'schlieren': [[(2,9),(6,7),(11,8),(16,4),(22,3)],[(2,14),(7,11),(12,12),(17,8),(22,7)],[(2,19),(8,15),(14,16),(19,12),(22,11)]],
+    'dic': [[(3,7),(12,2),(21,7),(21,17),(12,22),(3,17),(3,7)],
+            [(3,7),(12,12),(21,7)],[(12,12),(12,22)],[(3,17),(12,12),(21,17)],[(3,7),(21,7)]],
     'track': [[(2,17),(8,10),(13,14),(21,5)],[(16,5),(21,5),(21,10)],[(2,14),(2,18),(6,18)]],
     'scale': [[(2,16),(16,2),(22,8),(8,22),(2,16)],[(7,11),(10,14)],[(10,8),(12,10)],[(13,5),(16,8)]],
     'distance': [[(4,18),(20,6)],[(3,15),(6,20)],[(18,4),(21,9)]],
@@ -115,6 +117,7 @@ NAVIGATION = (
         ('event_tool','Event Finder','event','Find short events in recorded footage or camera memory'),
         ('track_tool','Track','track','Track objects and plot motion'),
         ('overlay_tool','Video Overlay','overlay','Synchronize and overlay two recordings'),
+        ('dic_tool','Stereo DIC','dic','Digital image correlation · measure 3D surface motion from synchronized cameras'),
         ('bos_tool','Schlieren','schlieren','Background-oriented schlieren (BOS) analysis'))),
     ('Measurement', (
         ('two_pt_tool','Distance','distance','Measure the distance between two points'),

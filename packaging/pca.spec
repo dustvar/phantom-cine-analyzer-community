@@ -57,14 +57,16 @@ collection = COLLECT(exe, analysis.binaries, analysis.datas, strip=False, upx=Fa
                      name='PhantomCineAnalyzer')
 app = BUNDLE(collection, name='Phantom Cine Analyzer Additional Features.app',
              icon=str(module/'images/icon.icns'),
-             bundle_identifier='local.phantom-cine-analyzer.playback', version='1.15.16',
+             bundle_identifier='local.phantom-cine-analyzer.playback', version='1.16.0',
              info_plist={
                  'CFBundleDisplayName':'Phantom Cine Analyzer Additional Features',
-                 'CFBundleShortVersionString':'1.15.16',
+                 'CFBundleShortVersionString':'1.16.0',
                  'LSMinimumSystemVersion':'13.0', 'NSHighResolutionCapable':True,
                  'NSPrincipalClass':'NSApplication',
                  'NSLocalNetworkUsageDescription':'PCA finds Phantom cameras on Ethernet to show live images, apply your capture settings, and read recordings.',
                  'CFBundleDocumentTypes':[
+                     {'CFBundleTypeName':'Stereo DIC Result', 'CFBundleTypeExtensions':['pcadic'],
+                      'CFBundleTypeRole':'Viewer', 'LSHandlerRank':'Owner'},
                      {'CFBundleTypeName':'Phantom Analyzer Job', 'CFBundleTypeExtensions':['pcajob'],
                       'CFBundleTypeRole':'Editor', 'LSHandlerRank':'Owner'},
                      {'CFBundleTypeName':'Phantom Cine Video', 'CFBundleTypeExtensions':['cine'],

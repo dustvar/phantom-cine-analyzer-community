@@ -10,6 +10,44 @@ keys, or private build credentials are included in this repository.
 
 ## What changed
 
+- **Stereo DIC (1.16.0 beta).** Open **Analysis → Stereo DIC** for digital
+  image correlation with two synchronized cameras. Use **Open result** for
+  a portable `.pcadic` file or a trusted DuoDIC step 3 MAT file.
+
+  1. **New analysis** accepts a pair of original monochrome Cines or paired
+     monochrome TIFF sequences. Place matching TIFF names under `Camera_1`
+     and `Camera_2` in one folder. Confirm the two views correspond in time.
+     Choose an undeformed starting pair and the last pair to measure.
+  2. Use a trusted MATLAB stereo calibration in millimeters or select a folder
+     with at least six matched pairs of checkerboard TIFFs and enter the
+     square size. Keep camera order, focus and resolution consistent. Inspect
+     the baseline, reprojection error and camera poses in **Rig view**.
+  3. Drag out a circular region from a distinct speckle in camera 1, then
+     click that same speckle in camera 2. Review subset radius and grid spacing
+     before starting MATLAB. For a first run, select a short interval.
+  4. Scrub the synchronized camera and mesh, hover over a vertex, or use the
+     view cube to orbit. **Original** shows the reference as a gold wireframe.
+     Shape change removes rigid translation and rotation. The timeline shows
+     its 95th percentile over visible nodes, in millimeters. Display gains
+     affect only the rendered shape. Inspect match cost and stereo error
+     before interpreting motion. Surface strain is an exploratory local
+     estimate of the largest absolute principal Green–Lagrange strain over
+     two rings of neighboring nodes. Check noise and spatial resolution
+     independently before reporting strain.
+
+  New calculations require a working local MATLAB installation with Computer
+  Vision and Image Processing toolboxes and compiled Ncorr in the DuoDIC
+  folder under `~/Phantom DIC`. Set `PCA_DIC_ROOT` to relocate the parent
+  folder or `PCA_MATLAB` to specify a MATLAB executable. MATLAB runs separately
+  from any open desktop session. Practice examples appear when their local
+  results are available. MATLAB, practice files and third-party DIC packages
+  are separate installations.
+
+  New results are saved to `~/Documents/PCA Jobs/Stereo DIC`. Keep the
+  `.pcadic` file separately from a `.pcajob`. It contains measurements and
+  available 8-bit camera previews and can reopen without MATLAB or original
+  media. **Export** also offers CSV measured points and PNG snapshots.
+
 - **Angular Motion (1.15.14 beta).** Select an annulus, circle, square, rectangle,
   or freehand region on the source image. Inspect brightness by angle, horizontal
   position, vertical position, or both image axes. For a drifting annulus, position
